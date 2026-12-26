@@ -267,7 +267,7 @@ fn live_preferences() {
         r#"#!/bin/sh
 echo "$*" >> "$XDG_CONFIG_HOME/args"
 case "$*" in
-  *--dump-single-json*) echo '{"id":"test","title":"Sample","formats":[{"format_id":"42","ext":"mp4","vcodec":"h264","acodec":"aac","height":720}]}' ;;
+  *--dump-single-json*) echo '{"id":"test","title":"Sample","formats":[{"format_id":"41","ext":"mp4","vcodec":"h264","acodec":"aac","height":720},{"format_id":"43","ext":"mp4","vcodec":"h264","height":1080},{"format_id":"42","ext":"mp4","vcodec":"h264","acodec":"aac","height":720}]}' ;;
   *) exit 1 ;;
 esac
 "#,
@@ -437,6 +437,24 @@ esac
         && line.contains("--proxy http://proxy.invalid")
         && !line.contains("--cookies-from-browser")));
     assert_eq!(args.matches("-f 42[").count(), 2);
+    menu_button.popup();
+    click_label(&root_menu, zh.get(K::Audio));
+    assert!(quality.subtitle().unwrap().contains("#42"));
+    click_label(pop.upcast_ref(), "FLAC");
+    assert_eq!(quality.subtitle().as_deref(), Some("FLAC"));
+    add.emit_clicked();
+    wait_until(|| page.badge_number() == 0);
+    let args = fs::read_to_string(config.join("args")).unwrap();
+    let last = args.lines().last().unwrap();
+    assert!(
+        last.contains("-f ba/b") && last.contains("--audio-format flac"),
+        "{last}"
+    );
+    menu_button.popup();
+    click_label(&root_menu, zh.get(K::Video));
+    assert_eq!(quality.subtitle().as_deref(), Some("FLAC"));
+    list.emit_by_name::<()>("activate", &[&0u32]);
+    assert!(quality.subtitle().unwrap().contains("#42"));
     probe.emit_clicked();
     url.set_text("changed");
     wait_until(|| probe.is_sensitive());

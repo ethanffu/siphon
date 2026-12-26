@@ -376,11 +376,17 @@ impl Selector {
                 .margin_bottom(5)
                 .build();
             line.append(&label);
-            line.set_tooltip_text(Some(&format!(
-                "{} · {}",
-                quality.tip,
-                s.tr.get().get(K::Estimate)
-            )));
+            // Recycled list items can outlive a live language switch.
+            let weak = Rc::downgrade(&s);
+            let tip = quality.tip.clone();
+            line.set_has_tooltip(true);
+            line.connect_query_tooltip(move |_, _, _, _, tooltip| {
+                let Some(s) = weak.upgrade() else {
+                    return false;
+                };
+                tooltip.set_text(Some(&format!("{} · {}", tip, s.tr.get().get(K::Estimate))));
+                true
+            });
             line.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
             row.set_child(Some(&line));
         });
