@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export XDG_RUNTIME_DIR=$(mktemp -d)
+export WAYLAND_DISPLAY=siphon-test GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none
+weston --backend=headless --socket="$WAYLAND_DISPLAY" --idle-time=0 &
+server=$!
+trap 'kill "$server" ${app:-} 2>/dev/null || true' EXIT
+for i in {1..100}; do
+    [[ -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ]] && break
+    sleep .1
+done
+"$@" &
+app=$!
+for i in {1..100}; do
+    kill -0 "$app"
+    if gdbus call --session --dest io.github.ethanffu.Siphon \
+        --object-path /io/github/ethanffu/Siphon/window/1 \
+        --method org.gtk.Actions.List 2>/dev/null; then
+        echo "Siphon window is responding"
+        exit 0
+    fi
+    sleep .1
+done
+exit 1

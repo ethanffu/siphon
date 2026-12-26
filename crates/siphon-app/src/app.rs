@@ -18,6 +18,7 @@ pub fn run() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
 
     app.connect_startup(|_| {
+        gtk4::Window::set_default_icon_name(APP_ID);
         // Follow the host desktop's light/dark theme preference automatically.
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
     });

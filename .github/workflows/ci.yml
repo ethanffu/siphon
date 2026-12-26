@@ -2,9 +2,13 @@ name: CI
 
 on:
   push:
+    tags: ["v*"]
     branches: [main]
   pull_request:
     branches: [main]
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,3 +48,70 @@ jobs:
 
       - name: Build workspace
         run: cargo build --workspace
+
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev \
+            pkg-config rpm squashfs-tools desktop-file-utils appstream librsvg2-bin
+          rustup update stable --no-self-update
+          rustup default stable
+          packaging/build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: siphon-x86_64
+          path: dist/
+          if-no-files-found: error
+
+  smoke:
+    needs: packages
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            image: ubuntu:24.04
+          - format: rpm
+            image: fedora:44
+          - format: arch
+            image: archlinux:base
+          - format: AppImage
+            image: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: siphon-x86_64
+          path: dist
+      - run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          docker run --rm -v "$PWD/dist:/test/dist:ro" -v "$PWD/packaging:/test/packaging:ro" \
+            -w /test "${{ matrix.image }}" bash packaging/smoke "${{ matrix.format }}"
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [check, packages, smoke]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: siphon-x86_64
+          path: dist
+      - working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            *.deb *.rpm *.pkg.tar.zst *.AppImage SHA256SUMS

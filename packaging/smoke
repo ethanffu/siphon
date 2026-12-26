@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Run inside a fresh container with only packaging/ and dist/ mounted.
+set -euo pipefail
+id=io.github.ethanffu.Siphon
+root=
+cmd=(/usr/bin/siphon)
+export DEBIAN_FRONTEND=noninteractive
+case "$1" in
+    deb|AppImage)
+        apt-get update
+        apt-get install -y --no-install-recommends weston dbus libglib2.0-bin fonts-dejavu-core
+        if [[ $1 == deb ]]; then
+            apt-get install -y --no-install-recommends ./dist/*.deb
+            dpkg-query -W -f='${Depends}\n' siphon
+        else
+            apt-get install -y --no-install-recommends libadwaita-1-0 adwaita-icon-theme
+            cp dist/*.AppImage /tmp/app
+            chmod +x /tmp/app
+            cmd=(/tmp/app --appimage-extract-and-run)
+            echo 'APT::Get::Assume-Yes "true"; APT::Install-Recommends "false";' >/etc/apt/apt.conf.d/99smoke
+            "${cmd[@]}" --install-tools
+            (cd /tmp && ./app --appimage-extract >/dev/null)
+            root=/tmp/squashfs-root
+            test -s "$root/$id.svg"
+            test -s "$root/$id.desktop"
+        fi ;;
+    rpm)
+        dnf install -y weston dbus-daemon glib2-devel dejavu-sans-fonts ./dist/*.rpm
+        rpm -qR siphon ;;
+    arch)
+        pacman -Syu --noconfirm weston dbus glib2 ttf-dejavu
+        pacman -U --noconfirm dist/*.pkg.tar.zst
+        pacman -Qi siphon ;;
+    *) exit 2 ;;
+esac
+test -x "$root/usr/bin/siphon"
+test -s "$root/usr/share/applications/$id.desktop"
+test -s "$root/usr/share/metainfo/$id.metainfo.xml"
+test -s "$root/usr/share/icons/hicolor/scalable/apps/$id.svg"
+test -s "$root/usr/share/licenses/siphon/THIRD-PARTY"
+yt-dlp --version
+ffmpeg -version
+ffprobe -version
+dbus-run-session -- bash packaging/launch "${cmd[@]}"

@@ -40,7 +40,7 @@
   <releases>
     <release version="0.1.0" date="2026-12-26">
       <description>
-        <p>Initial Milestone 1 architecture and GTK4/libadwaita application scaffold.</p>
+        <p>Queue downloads, extract audio, combine local tracks and save preferences.</p>
       </description>
     </release>
   </releases>
