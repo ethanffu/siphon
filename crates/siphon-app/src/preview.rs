@@ -110,9 +110,8 @@ impl Preview {
                 .css_classes([css])
                 .build()
         };
-        let title = label("heading");
-        let info = label("caption");
-        info.add_css_class("dim-label");
+        let title = label("title-3");
+        let info = label("body");
         text.append(&title);
         text.append(&info);
         text.append(summary);

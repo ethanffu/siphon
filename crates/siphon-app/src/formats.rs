@@ -85,13 +85,9 @@ fn columns(item: &MediaItem, f: &FormatOption) -> [String; 5] {
             || "— fps".into(),
             |v| format!("{} fps", (v * 100.).round() / 100.),
         ),
-        if f.is_video_only() {
-            format!("{ext} → MKV")
-        } else {
-            ext
-        },
+        if f.is_video_only() { "MKV".into() } else { ext },
         codec(f).into(),
-        size(transfer(item, f), true),
+        size(transfer(item, f)),
     ]
 }
 
@@ -131,7 +127,7 @@ impl Selector {
                 .xalign(0.)
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
-                .css_classes(["caption"])
+                .css_classes(["body"])
                 .build(),
             tr: Cell::new(lang.current()),
             item: Default::default(),
@@ -191,7 +187,15 @@ impl Selector {
         self.row.set_subtitle(&name);
         self.menu
             .set_tooltip_text(Some(&format!("{} · {name}", tr.get(K::Mode))));
-        let Some(m) = item.as_ref() else { return };
+        let Some(m) = item.as_ref() else {
+            self.summary
+                .set_text(if let Selection::Audio(f) = selection {
+                    f.label()
+                } else {
+                    ""
+                });
+            return;
+        };
         let details = match selection {
             Selection::Audio(f) => {
                 let source = audio(m).or_else(|| {
@@ -201,13 +205,9 @@ impl Selector {
                         .find(|v| v.has_video() && v.has_audio())
                 });
                 format!(
-                    "{} · {}  →  {} · {}  ·  {} {}",
-                    tr.get(K::Source),
-                    source.map_or("—", |s| s.ext.as_str()).to_uppercase(),
-                    tr.get(K::Output),
+                    "{} · {}",
                     f.label(),
-                    tr.get(K::Transfer),
-                    size(source.and_then(|s| s.filesize_bytes), true)
+                    size(source.and_then(|s| s.filesize_bytes))
                 )
             }
             _ => {
@@ -217,7 +217,7 @@ impl Selector {
                     best(m)
                 };
                 format.map_or_else(
-                    || format!("{name} · —"),
+                    || "—".into(),
                     |f| {
                         columns(m, f)
                             .map(|part| part.replace(' ', "\u{a0}"))
@@ -226,6 +226,7 @@ impl Selector {
                 )
             }
         };
+        self.summary.set_tooltip_text(Some(tr.get(K::Estimate)));
         self.summary.set_text(&details)
     }
     fn populate(self: &Rc<Self>, pop: &gtk::Popover) {
@@ -236,19 +237,72 @@ impl Selector {
             .and_downcast::<gtk::Window>()
             .map_or((360, 480), |w| (w.width(), w.height()));
         let narrow = width < 640;
-        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let heading = |k| {
-            list.append(
+        let stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::SlideLeftRight)
+            .vhomogeneous(false)
+            .build();
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        stack.add_named(&root, Some("root"));
+        for (key, page, selected) in [
+            (
+                K::Video,
+                "video",
+                !matches!(self.selected.get(), Selection::Audio(_)),
+            ),
+            (
+                K::AudioOnly,
+                "audio",
+                matches!(self.selected.get(), Selection::Audio(_)),
+            ),
+        ] {
+            let button = gtk::Button::builder().css_classes(["flat"]).build();
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let check = gtk::Image::from_icon_name("object-select-symbolic");
+            check.set_opacity(if selected { 1. } else { 0. });
+            line.append(&check);
+            line.append(
                 &gtk::Label::builder()
-                    .label(tr.get(k))
+                    .label(tr.get(key))
                     .xalign(0.)
-                    .margin_start(10)
-                    .margin_top(6)
-                    .margin_bottom(4)
-                    .css_classes(["caption-heading", "dim-label"])
+                    .hexpand(true)
                     .build(),
-            )
+            );
+            line.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+            button.set_child(Some(&line));
+            let weak = stack.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(stack) = weak.upgrade() {
+                    stack.set_visible_child_name(page);
+                    stack.child_focus(gtk::DirectionType::TabForward);
+                }
+            });
+            button.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
+            root.append(&button);
+        }
+        let subpage = |page: &str, key| {
+            let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            let back = gtk::Button::builder()
+                .css_classes(["flat"])
+                .tooltip_text(tr.get(K::Back))
+                .build();
+            let bar = adw::ButtonContent::builder()
+                .icon_name("go-previous-symbolic")
+                .label(tr.get(key))
+                .build();
+            back.set_child(Some(&bar));
+            let weak = stack.downgrade();
+            back.connect_clicked(move |_| {
+                if let Some(stack) = weak.upgrade() {
+                    stack.set_visible_child_name("root");
+                    stack.child_focus(gtk::DirectionType::TabForward);
+                }
+            });
+            list.append(&back);
+            stack.add_named(&list, Some(page));
+            list
         };
+        let video = subpage("video", K::Video);
+        let audio = subpage("audio", K::AudioOnly);
         let groups: [gtk::SizeGroup; 5] =
             std::array::from_fn(|_| gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal));
         let add = |choice: Selection, values: &[String], tip: Option<String>| {
@@ -292,18 +346,17 @@ impl Selector {
                     s.menu.popdown();
                 }
             });
-            list.append(&button);
+            button.update_state(&[gtk::accessible::State::Selected(Some(
+                self.selected.get() == choice,
+            ))]);
+            if matches!(choice, Selection::Audio(_)) {
+                audio.append(&button)
+            } else {
+                video.append(&button)
+            }
         };
         let item = self.item.borrow();
-        if item.is_some() {
-            heading(K::Video);
-        }
-        add(
-            Selection::Auto,
-            &[tr.get(if item.is_some() { K::Best } else { K::Video })
-                .into()],
-            None,
-        );
+        add(Selection::Auto, &[tr.get(K::Best).into()], None);
         if let Some(m) = item.as_ref() {
             for i in videos(m) {
                 let f = &m.formats[i];
@@ -314,12 +367,12 @@ impl Selector {
                         "{} · #{} · {}",
                         f.vcodec.as_deref().unwrap_or("—"),
                         f.format_id,
-                        f.note.as_deref().unwrap_or("")
+                        tr.get(K::Estimate)
                     )),
                 );
             }
         }
-        heading(K::AudioOnly);
+
         for f in AUDIO {
             add(Selection::Audio(f), &[f.label().into()], None)
         }
@@ -328,7 +381,7 @@ impl Selector {
             .width_request((width - 64).clamp(260, 560))
             .max_content_height((height - 212).clamp(190, 385))
             .propagate_natural_height(true)
-            .child(&list)
+            .child(&stack)
             .build();
         pop.set_child(Some(&scroll));
     }
@@ -363,10 +416,10 @@ fn choices_match_source_and_merge_behavior() {
     };
     assert_eq!(videos(&item), [3, 1, 2]);
     let split = columns(&item, best(&item).unwrap());
-    assert_eq!(split, ["1080p", "60 fps", "MP4 → MKV", "H.264", "≈2.0 KiB"]);
+    assert_eq!(split, ["1080p", "60 fps", "MKV", "H.264", "2.0 KiB"]);
     let combined = columns(&item, &item.formats[2]);
     assert_eq!(combined[2], "MP4");
-    assert_eq!(combined[4], "≈1.0 KiB");
+    assert_eq!(combined[4], "1.0 KiB");
     item.formats[0].filesize_bytes = None;
     assert_eq!(columns(&item, &item.formats[1])[4], "—");
 }

@@ -66,9 +66,9 @@ impl Language {
 pub enum Message {
     Key(K),
     Progress(K, siphon_core::DownloadProgress),
-    Saved(std::path::PathBuf),
+    Eta(Option<u64>),
     Error(SiphonError),
-    Failed(SiphonError),
+    Details(SiphonError),
     Literal(String),
 }
 impl Message {
@@ -76,34 +76,23 @@ impl Message {
         match self {
             Self::Key(k) => tr.get(*k).into(),
             Self::Progress(k, p) => {
-                let percent = p.normalized_fraction().map_or_else(
-                    || "—".into(),
-                    |f| {
-                        format!(
-                            "{}{}%",
-                            if p.estimated { "≈" } else { "" },
-                            (100. * f).floor() as u32
-                        )
-                    },
-                );
-                let stage = tr.get(*k);
-                if *k != K::Saving {
-                    return format!("{stage}  {percent}");
-                }
-                let total = size(p.total_bytes, p.estimated);
-                let done = size(Some(p.downloaded_bytes), false);
-                let speed = p
-                    .speed_bytes_per_sec
-                    .map_or_else(|| "—".into(), |n| format!("{}/s", size(Some(n), false)));
-                format!(
-                    "{stage}  {percent}\n{done} / {total}\n{speed}  ·  {} {}",
-                    tr.get(K::Eta),
-                    duration(p.eta_secs)
-                )
+                let percent = p
+                    .normalized_fraction()
+                    .map_or_else(|| "—".into(), |f| format!("{}%", (100. * f).floor() as u32));
+                format!("{}  {percent}", tr.get(*k))
             }
-            Self::Saved(path) => format!("{} · {}", tr.get(K::Saved), path.display()),
+            Self::Eta(seconds) => format!("{} {}", tr.get(K::Eta), duration(*seconds)),
             Self::Error(e) => crate::flow::error(tr, e),
-            Self::Failed(e) => format!("{} · {}", tr.get(K::Failed), crate::flow::error(tr, e)),
+            Self::Details(e) => {
+                let hint = crate::flow::error(tr, e);
+                match e {
+                    SiphonError::ProcessFailed {
+                        code: Some(code), ..
+                    } => format!("{hint} ({code})"),
+                    SiphonError::Io { source, .. } => format!("{hint}\n{source}"),
+                    _ => hint,
+                }
+            }
             Self::Literal(s) => s.clone(),
         }
     }
@@ -132,17 +121,17 @@ impl Feedback {
     }
 }
 
-pub fn size(bytes: Option<u64>, estimate: bool) -> String {
+pub fn size(bytes: Option<u64>) -> String {
     let Some(n) = bytes else { return "—".into() };
-    let prefix = if estimate { "≈" } else { "" };
+
     if n < 1024 {
-        return format!("{prefix}{n} B");
+        return format!("{n} B");
     }
     let mut v = n as f64;
     for unit in ["KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] {
         v /= 1024.;
         if v < 1024. {
-            return format!("{prefix}{v:.1} {unit}");
+            return format!("{v:.1} {unit}");
         }
     }
     unreachable!()
@@ -167,12 +156,10 @@ fn localized_transfer() {
             ..Default::default()
         },
     );
+    assert!(msg.render(Translator::new(Locale::En)).contains("50%"));
     assert!(
-        msg.render(Translator::new(Locale::En))
-            .contains("≈50%\n1.0 KiB / ≈2.0 KiB\n—  ·  ETA —")
-    );
-    assert!(
-        msg.render(Translator::new(Locale::ZhCn))
+        Message::Eta(None)
+            .render(Translator::new(Locale::ZhCn))
             .contains("剩余时间 —")
     );
     assert_eq!(duration(Some(3661)), "1:01:01");

@@ -22,17 +22,20 @@ const BROWSERS: [&str; 5] = ["firefox", "chromium", "chrome", "brave", "edge"];
 #[derive(Clone)]
 pub enum Job {
     Probe(String, AppConfig),
-    Download(DownloadRequest, Option<String>),
+    Download(DownloadRequest, Option<String>, String),
+    Inspect(PathBuf, Option<PathBuf>),
     Local {
         input: PathBuf,
         audio: Option<PathBuf>,
-        folder: PathBuf,
+        output: PathBuf,
+        track: usize,
         format: AudioFormat,
     },
 }
 pub enum Outcome {
     Analyzed(MediaItem),
     Saved(PathBuf),
+    Inspected(engine::MediaInfo, Option<engine::MediaInfo>),
 }
 
 impl Job {
@@ -51,40 +54,61 @@ impl Job {
                 .with_cancellation(cancel.clone()),
             )
         };
+        let local = || {
+            Ok::<_, SiphonError>(
+                FfmpegProcessor::new(
+                    ffmpeg
+                        .clone()
+                        .ok_or(SiphonError::MissingDependency { tool: "ffmpeg" })?,
+                    tools.ffprobe.map(|t| t.path),
+                )
+                .with_cancellation(cancel.clone()),
+            )
+        };
         match self {
             Self::Probe(url, c) => remote()?.probe(&url, &c).await.map(Outcome::Analyzed),
-            Self::Download(r, _) => remote()?.download(&r, progress).await.map(Outcome::Saved),
+            Self::Download(r, _, _) => remote()?.download(&r, progress).await.map(Outcome::Saved),
+            Self::Inspect(input, audio) => {
+                let processor = local()?;
+                let input = engine::readable(
+                    &input,
+                    if audio.is_some() {
+                        K::NeedVideo
+                    } else {
+                        K::ChooseMedia
+                    },
+                )?;
+                let media = processor.inspect(&input).await?;
+                let audio = if let Some(audio) = audio {
+                    let audio = engine::readable(&audio, K::NeedAudio)?;
+                    engine::distinct(&input, &audio)?;
+                    let second = processor.inspect(&audio).await?;
+                    media.check_merge(&second, false)?;
+                    Some(second)
+                } else {
+                    if media.audio.is_empty() {
+                        return Err(SiphonError::InvalidInput(K::NoAudio));
+                    }
+                    None
+                };
+                Ok(Outcome::Inspected(media, audio))
+            }
             Self::Local {
                 input,
                 audio,
-                folder,
+                output,
                 format,
+                track,
             } => {
-                if folder.as_os_str().is_empty() {
-                    return Err(SiphonError::InvalidInput(K::FolderRequired));
-                }
-                let stem = input
-                    .file_stem()
-                    .ok_or(SiphonError::InvalidInput(TextKey::ChooseMedia))?;
-                let mut name = stem.to_os_string();
-                if audio.is_some() {
-                    name.push("-mux.mkv");
-                } else {
-                    name.push(".");
-                    name.push(format.extension());
-                }
-                let processor = FfmpegProcessor::new(
-                    ffmpeg.ok_or(SiphonError::MissingDependency { tool: "ffmpeg" })?,
-                    tools.ffprobe.map(|t| t.path),
-                )
-                .with_cancellation(cancel);
+                let processor = local()?;
                 processor
                     .process(
                         &input,
-                        audio
-                            .as_deref()
-                            .map_or(LocalOperation::Extract(format), LocalOperation::Mux),
-                        &folder.join(name),
+                        audio.as_deref().map_or(
+                            LocalOperation::ExtractTrack(format, track),
+                            LocalOperation::Mux,
+                        ),
+                        &output,
                         progress,
                     )
                     .await
@@ -98,7 +122,10 @@ pub fn entry(group: &adw::PreferencesGroup, lang: &Language, key: K) -> adw::Ent
     let row = adw::EntryRow::new();
     lang.text(&row, "title", key);
     group.add(&row);
-    if matches!(key, K::Destination | K::Cookies | K::Input | K::AudioInput) {
+    if matches!(
+        key,
+        K::Destination | K::Cookies | K::VideoInput | K::Input | K::AudioInput
+    ) {
         let button = gtk::Button::builder()
             .icon_name("folder-open-symbolic")
             .valign(gtk::Align::Center)
@@ -188,30 +215,29 @@ pub fn error(tr: Translator, e: &SiphonError) -> String {
             details: hint,
         } => format!("{tool} · {}", tr.get(*hint)),
         SiphonError::MissingDependency { tool } => {
-            format!("{tool} · {}", tr.get(K::DependencyMissing))
+            format!("{tool} · {}", tr.get(K::Install))
         }
-        SiphonError::Io { .. } => tr.get(K::CheckFiles).into(),
+        SiphonError::Io { source, .. } => tr
+            .get(match source.kind() {
+                std::io::ErrorKind::PermissionDenied => K::Denied,
+                std::io::ErrorKind::StorageFull => K::Full,
+                std::io::ErrorKind::NotFound => K::ChooseMedia,
+                _ => K::WriteError,
+            })
+            .into(),
     }
 }
 pub fn populate(
     page: &adw::PreferencesPage,
     session: Rc<crate::session::Session>,
     defaults: &AppConfig,
-    local: bool,
 ) {
     let manager = session.clone();
     let lang = &manager.lang;
     let tr = lang.current();
     let group = adw::PreferencesGroup::new();
-    if local {
-        lang.text(&group, "title", K::Local);
-    }
     page.add(&group);
-    let input = entry(
-        &group,
-        lang,
-        if local { K::Input } else { K::UrlEntryTitle },
-    );
+    let input = entry(&group, lang, K::UrlEntryTitle);
     let destination = || {
         let folder = entry(&group, lang, K::Destination);
         folder.set_text(&defaults.output_dir.to_string_lossy());
@@ -224,25 +250,7 @@ pub fn populate(
     start.add_css_class("suggested-action");
     start.set_hexpand(true);
 
-    if local {
-        let mut modes = AUDIO.map(|f| f.label()).to_vec();
-        modes.insert(0, tr.get(K::Mux));
-        let mode = choice(&group, lang, K::Mode, &modes, &[K::Mux]);
-        let audio = entry(&group, lang, K::AudioInput);
-        let dependent = audio.clone();
-        mode.connect_selected_notify(move |row| dependent.set_visible(row.selected() == 0));
-        mode.set_selected(audio_index(defaults) + 1);
-        let folder = destination();
-        start.connect_clicked(move |_| {
-            let index = mode.selected() as usize;
-            session.submit(Job::Local {
-                input: input.text().as_str().into(),
-                audio: (index == 0).then(|| audio.text().as_str().into()),
-                folder: folder.text().as_str().into(),
-                format: AUDIO[index.saturating_sub(1)],
-            });
-        });
-    } else {
+    {
         let formats = Selector::new(&group, lang, defaults);
         let folder = destination();
         let mut browsers = vec![tr.get(K::Off)];
@@ -352,6 +360,7 @@ pub fn populate(
                     proxy_url: c.proxy_url,
                 },
                 title,
+                formats.summary.text().to_string(),
             ));
         });
     }

@@ -9,7 +9,7 @@ use crate::error::Result;
 mod local;
 mod process;
 mod remote;
-pub use local::LocalOperation;
+pub use local::{LocalOperation, MediaInfo, Track, distinct, readable};
 pub use process::Cancellation;
 
 /// Boxed `Send` future alias used to keep engine traits dyn-compatible without proc-macro crates.

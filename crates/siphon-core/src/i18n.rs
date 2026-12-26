@@ -119,6 +119,29 @@ pub enum TextKey {
     Keep,
     Quit,
     Menu,
+    Track,
+    Container,
+    VideoInput,
+    NeedAudio,
+    NeedVideo,
+    NoAudio,
+    NoVideo,
+    Same,
+    BadMedia,
+    BadCodec,
+    BadMp4,
+    Mismatch,
+    Denied,
+    Full,
+    Details,
+    Open,
+    OpenError,
+    Estimate,
+    Back,
+    Filename,
+    InvalidName,
+    Install,
+    WriteError,
     AudioOnly,
     Probe,
     Best,
@@ -168,7 +191,7 @@ pub enum TextKey {
     AppName,
     AppSummary,
     TabDownload,
-    TabAudioExtract,
+    Tools,
     TabQueue,
     MenuAbout,
     UrlEntryTitle,
@@ -222,6 +245,29 @@ impl TextKey {
             Self::Keep,
             Self::Quit,
             Self::Menu,
+            Self::Track,
+            Self::Container,
+            Self::VideoInput,
+            Self::NeedAudio,
+            Self::NeedVideo,
+            Self::NoAudio,
+            Self::NoVideo,
+            Self::Same,
+            Self::BadMedia,
+            Self::BadCodec,
+            Self::BadMp4,
+            Self::Mismatch,
+            Self::Denied,
+            Self::Full,
+            Self::Details,
+            Self::Open,
+            Self::OpenError,
+            Self::Estimate,
+            Self::Back,
+            Self::Filename,
+            Self::InvalidName,
+            Self::Install,
+            Self::WriteError,
             Self::AudioOnly,
             Self::Probe,
             Self::Best,
@@ -271,7 +317,7 @@ impl TextKey {
             Self::AppName,
             Self::AppSummary,
             Self::TabDownload,
-            Self::TabAudioExtract,
+            Self::Tools,
             Self::TabQueue,
             Self::MenuAbout,
             Self::UrlEntryTitle,
@@ -298,6 +344,66 @@ impl TextKey {
 #[must_use]
 pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
     match (locale, key) {
+        (Locale::En, TextKey::Track) => "Audio track",
+        (Locale::ZhCn, TextKey::Track) => "音轨",
+        (Locale::En, TextKey::Container) => "Container",
+        (Locale::ZhCn, TextKey::Container) => "封装格式",
+        (Locale::En, TextKey::VideoInput) => "Video file",
+        (Locale::ZhCn, TextKey::VideoInput) => "视频文件",
+        (Locale::En, TextKey::NeedAudio) => "Choose a readable separate audio file.",
+        (Locale::ZhCn, TextKey::NeedAudio) => "请选择可读取的独立音频文件。",
+        (Locale::En, TextKey::NeedVideo) => "Choose a readable video file.",
+        (Locale::ZhCn, TextKey::NeedVideo) => "请选择可读取的视频文件。",
+        (Locale::En, TextKey::NoAudio) => "No audio track. Choose a file with audio.",
+        (Locale::ZhCn, TextKey::NoAudio) => "没有音轨，请选择含音频的文件。",
+        (Locale::En, TextKey::NoVideo) => "No video track. Choose a file with video.",
+        (Locale::ZhCn, TextKey::NoVideo) => "没有视频轨道，请选择含视频的文件。",
+        (Locale::En, TextKey::Same) => "Choose two different files to merge.",
+        (Locale::ZhCn, TextKey::Same) => "请选择两个不同的文件进行合并。",
+        (Locale::En, TextKey::BadMedia) => {
+            "Cannot read this media. Check the file for damage or try another format."
+        }
+        (Locale::ZhCn, TextKey::BadMedia) => "无法读取媒体，请检查文件是否损坏或尝试其他格式。",
+        (Locale::En, TextKey::BadCodec) => {
+            "Unsupported codec. Try a different track or update FFmpeg."
+        }
+        (Locale::ZhCn, TextKey::BadCodec) => "不支持此编解码器，请尝试其他轨道或更新 FFmpeg。",
+        (Locale::En, TextKey::BadMp4) => {
+            "For MP4 use H.264, HEVC, MPEG-4 or AV1 with AAC, MP3 or ALAC. Otherwise choose MKV."
+        }
+        (Locale::ZhCn, TextKey::BadMp4) => {
+            "MP4 需使用 H.264、HEVC、MPEG-4 或 AV1 视频和 AAC、MP3 或 ALAC 音频，否则请选择 MKV。"
+        }
+        (Locale::En, TextKey::Mismatch) => "Durations differ. The shorter track will end early.",
+        (Locale::ZhCn, TextKey::Mismatch) => "时长不一致，较短的轨道将提前结束。",
+        (Locale::En, TextKey::Denied) => {
+            "Permission denied. Check read access and choose a writable folder."
+        }
+        (Locale::ZhCn, TextKey::Denied) => "权限不足，请检查读取权限并选择可写文件夹。",
+        (Locale::En, TextKey::Full) => "Disk full. Free space or choose another drive.",
+        (Locale::ZhCn, TextKey::Full) => "磁盘已满，请释放空间或选择其他磁盘。",
+        (Locale::En, TextKey::Details) => "Details",
+        (Locale::ZhCn, TextKey::Details) => "详情",
+        (Locale::En, TextKey::Open) => "Open",
+        (Locale::ZhCn, TextKey::Open) => "打开",
+        (Locale::En, TextKey::OpenError) => {
+            "Could not open the file. Check your default media player."
+        }
+        (Locale::ZhCn, TextKey::OpenError) => "无法打开文件，请检查默认播放器。",
+        (Locale::En, TextKey::Estimate) => {
+            "Estimated transfer size. The final file size may differ."
+        }
+        (Locale::ZhCn, TextKey::Estimate) => "预计传输大小，最终文件大小可能不同。",
+        (Locale::En, TextKey::Back) => "Back",
+        (Locale::ZhCn, TextKey::Back) => "返回",
+        (Locale::En, TextKey::Filename) => "Output name without extension",
+        (Locale::ZhCn, TextKey::Filename) => "输出文件名（不含扩展名）",
+        (Locale::En, TextKey::InvalidName) => "Enter a file name without a folder path.",
+        (Locale::ZhCn, TextKey::InvalidName) => "请输入不包含路径的文件名。",
+        (Locale::En, TextKey::Install) => "Install the missing tool on PATH and retry.",
+        (Locale::ZhCn, TextKey::Install) => "请在系统 PATH 中安装缺少的工具后重试。",
+        (Locale::En, TextKey::WriteError) => "Cannot save here. Try another writable local folder.",
+        (Locale::ZhCn, TextKey::WriteError) => "无法在此保存，请尝试其他可写的本地文件夹。",
         (Locale::En, TextKey::AudioOnly) => "Audio only",
         (Locale::ZhCn, TextKey::AudioOnly) => "仅音频",
         (Locale::En, TextKey::Menu) => "Main menu",
@@ -316,8 +422,8 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::ZhCn, TextKey::QuitTitle) => "取消未完成的任务？",
         (Locale::En, TextKey::RevealError) => "Could not open the output folder.",
         (Locale::ZhCn, TextKey::RevealError) => "无法打开输出文件夹。",
-        (Locale::En, TextKey::Reveal) => "Show in folder",
-        (Locale::ZhCn, TextKey::Reveal) => "在文件夹中显示",
+        (Locale::En, TextKey::Reveal) => "Open Folder",
+        (Locale::ZhCn, TextKey::Reveal) => "打开文件夹",
         (Locale::En, TextKey::SetupTitle) => "Set up missing media tools?",
         (Locale::ZhCn, TextKey::SetupTitle) => "安装缺少的媒体工具？",
         (Locale::En, TextKey::SetupBody) => {
@@ -400,14 +506,16 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::ZhCn, TextKey::Browser) => "浏览器 Cookies",
         (Locale::En, TextKey::Off) => "Off",
         (Locale::ZhCn, TextKey::Off) => "关闭",
-        (Locale::En, TextKey::Local) => "Extract audio or combine tracks",
-        (Locale::ZhCn, TextKey::Local) => "提取音频或合并音视频",
+        (Locale::En, TextKey::Local) => {
+            "Copy the first video and audio tracks without re-encoding."
+        }
+        (Locale::ZhCn, TextKey::Local) => "复制首个视频轨道和音频轨道，不重新编码。",
         (Locale::En, TextKey::Input) => "Media file",
         (Locale::ZhCn, TextKey::Input) => "媒体文件",
         (Locale::En, TextKey::AudioInput) => "Separate audio file",
         (Locale::ZhCn, TextKey::AudioInput) => "独立音频文件",
-        (Locale::En, TextKey::Mux) => "Combine tracks (MKV)",
-        (Locale::ZhCn, TextKey::Mux) => "合并音视频（MKV）",
+        (Locale::En, TextKey::Mux) => "Merge Video and Audio",
+        (Locale::ZhCn, TextKey::Mux) => "合并视频和音频",
         (Locale::En, TextKey::Start) => "Start",
         (Locale::ZhCn, TextKey::Start) => "开始",
         (Locale::En, TextKey::Cancel) => "Cancel",
@@ -426,8 +534,10 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::ZhCn, TextKey::Failed) => "操作失败",
         (Locale::En, TextKey::Browse) => "Browse",
         (Locale::ZhCn, TextKey::Browse) => "浏览",
-        (Locale::En, TextKey::Collision) => "File already exists. Choose another output folder.",
-        (Locale::ZhCn, TextKey::Collision) => "文件已存在，请选择其他输出文件夹。",
+        (Locale::En, TextKey::Collision) => {
+            "File already exists. Choose another name or output folder."
+        }
+        (Locale::ZhCn, TextKey::Collision) => "文件已存在，请更改文件名或输出文件夹。",
         (Locale::En, TextKey::BadUrl) => "Enter an HTTP or HTTPS media URL.",
         (Locale::ZhCn, TextKey::BadUrl) => "请输入 HTTP 或 HTTPS 媒体链接。",
         (Locale::En, TextKey::OutputExtension) => "Choose a matching output extension.",
@@ -476,8 +586,8 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::En, TextKey::TabDownload) => "Download",
         (Locale::ZhCn, TextKey::TabDownload) => "视频下载",
 
-        (Locale::En, TextKey::TabAudioExtract) => "Local Media",
-        (Locale::ZhCn, TextKey::TabAudioExtract) => "本地媒体",
+        (Locale::En, TextKey::Tools) => "Tools",
+        (Locale::ZhCn, TextKey::Tools) => "工具",
 
         (Locale::En, TextKey::TabQueue) => "Queue",
         (Locale::ZhCn, TextKey::TabQueue) => "任务队列",
@@ -516,8 +626,8 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::En, TextKey::DependencyMissing) => "Not found",
         (Locale::ZhCn, TextKey::DependencyMissing) => "未检测到",
 
-        (Locale::En, TextKey::AudioExtractTitle) => "Extract Audio Tracks",
-        (Locale::ZhCn, TextKey::AudioExtractTitle) => "提取音频轨道",
+        (Locale::En, TextKey::AudioExtractTitle) => "Extract Audio",
+        (Locale::ZhCn, TextKey::AudioExtractTitle) => "提取音频",
 
         (Locale::En, TextKey::AudioExtractDescription) => {
             "Convert remote videos or local media into MP3, FLAC, M4A, or Opus using ffmpeg."

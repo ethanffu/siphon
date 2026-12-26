@@ -75,17 +75,29 @@ pub(super) async fn run(
         Ok::<_, std::io::Error>(())
     };
     let read_err = async {
-        let mut hint = TextKey::CheckInput;
+        let mut hint = match tool {
+            "ffprobe" => TextKey::BadMedia,
+            "ffmpeg" => TextKey::BadCodec,
+            _ => TextKey::CheckInput,
+        };
         while let Some(s) = err.next_line().await? {
             let s = s.to_ascii_lowercase();
-            if s.contains("cookie") || s.contains("sign in") || s.contains("403") {
+            if s.contains("no space left") {
+                hint = TextKey::Full;
+            } else if s.contains("permission denied") {
+                hint = TextKey::Denied;
+            } else if s.contains("invalid data found") {
+                hint = TextKey::BadMedia;
+            } else if s.contains("matches no streams") {
+                hint = TextKey::MissingTrack;
+            } else if tool == "ffmpeg" || tool == "ffprobe" {
+                continue;
+            } else if s.contains("cookie") || s.contains("sign in") || s.contains("403") {
                 hint = TextKey::AccessDenied;
             } else if s.contains("format is not available") {
                 hint = TextKey::Unavailable;
             } else if s.contains("proxy") || s.contains("timed out") {
                 hint = TextKey::Network;
-            } else if s.contains("matches no streams") {
-                hint = TextKey::MissingTrack;
             }
         }
         Ok::<_, std::io::Error>(hint)
@@ -132,8 +144,19 @@ pub(super) fn publish(file: &Path, target: PathBuf, cancel: &Cancellation) -> Re
         return Err(SiphonError::InvalidInput(TextKey::NoMedia));
     }
     cancel.check()?;
-    // Same filesystem. Unlike rename, link fails atomically on an existing destination.
-    std::fs::hard_link(file, &target)?;
+    // Atomic no-replace works even on filesystems without hard links. Fall back on older kernels.
+    if let Err(e) = rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        file,
+        rustix::fs::CWD,
+        &target,
+        rustix::fs::RenameFlags::NOREPLACE,
+    ) {
+        if e == rustix::io::Errno::EXIST {
+            return Err(SiphonError::AlreadyExists);
+        }
+        std::fs::hard_link(file, &target)?;
+    }
     Ok(target)
 }
 

@@ -81,12 +81,13 @@ async fn local_encoders_use_staged_files() {
     let fixture = script(
         tmp.path(),
         r#"
+if [ "$3" = "-show_entries" ]; then echo '{"streams":[{"codec_type":"audio","codec_name":"aac"}]}'; exit 0; fi
 while [ "$1" != "-c:a" ]; do shift; done
-echo "$2" >"$3"
+echo "$2" >"$5"
 echo out_time_us=100000
 "#,
     );
-    let processor = FfmpegProcessor::new(fixture, None);
+    let processor = FfmpegProcessor::new(fixture.clone(), Some(fixture));
     for format in [
         AudioFormat::Mp3,
         AudioFormat::Flac,

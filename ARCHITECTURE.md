@@ -84,7 +84,7 @@ Only the output folder, mode, audio format, concurrency and language are persist
 
 Both engines accept a per-job `Cancellation` through `with_cancellation`. Each child starts in its own Unix process group with stdin closed and both output pipes drained concurrently. Cancellation kills the group and waits for the direct child. Dropping the running future also signals the group. Tool failures expose an exit code and a localized hint. Raw commands, metadata dumps and stderr are never logged by Siphon.
 
-The download selector accepts a single probed video format ID. A video-only ID is paired with best audio, and a combined ID is used as-is. yt-dlp reports the final path after post-processing. FFmpeg handles local extraction or stream copies and emits timestamps, which are normalized against optional ffprobe duration. Private temporary directories hold in-progress files and copies of explicit cookie jars. A same-filesystem hard link publishes a nonempty regular file without replacing an existing path. Temporary files are removed when the job finishes or is cancelled.
+The download selector accepts a single probed video format ID. A video-only ID is paired with best audio, and a combined ID is used as-is. yt-dlp reports the final path after post-processing. FFmpeg handles local extraction or stream copies and emits timestamps, which are normalized against the duration when available. Tools requires ffprobe for stream inspection. Both forms revalidate inputs at execution time. Private temporary directories hold in-progress files and copies of explicit cookie jars. An atomic no-replace rename (with a hard link fallback) publishes a nonempty regular file without replacing an existing path. Temporary files are removed when the job finishes or is cancelled.
 
 ### Platform Priorities: YouTube & Bilibili
 
@@ -131,3 +131,9 @@ Siphon ships with built-in English (`en_US`) and Simplified Chinese (`zh_CN`) tr
 The [CI workflow](.github/workflows/ci.yml) runs format, Clippy, tests and build checks alongside packaging. A single Ubuntu release binary and shared desktop assets feed dpkg-deb, rpmbuild, makepkg and a Type 2 AppImage. The AppImage uses host GTK and libadwaita and offers first-run downloads of missing tools into the user data directory after consent, verifying pinned SHA-256 hashes before installation.
 
 Fresh containers exercise each artifact. Only matching version tags can publish the tested files after every check passes. See [build and release instructions](packaging/README.md).
+
+## Local media regression investigation
+
+On 034ff6a the processor merged a generated H.264 file named `中文 片段 [1] &.mkv` with a separate WAV. Passing an empty or absent audio path reproduced ENOENT at canonicalization. The old form allowed both and translated all I/O errors to the same advice about paths, space and permissions. Extracting from a video without audio instead failed at FFmpeg stream mapping. The screenshot alone cannot identify the original failure. Input availability, stream details, destination filesystem and permissions on that machine remain unknown.
+
+Run `cargo test -p siphon-core --test smoke -- --ignored` for generated fixtures. Tools checks for readable distinct regular files and excludes cover art from video selection. A duration gap over both two seconds and one percent of the longer file triggers a warning. Stream copy retains both full tracks. Process errors expose the tool, exit code and a localized category. Raw stderr can contain paths or credentials and stays private.
