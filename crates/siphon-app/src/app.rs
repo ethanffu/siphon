@@ -1,0 +1,38 @@
+//! `AdwApplication` lifecycle, theme configuration, and global metadata.
+
+use adw::prelude::*;
+use gtk4::glib;
+use libadwaita as adw;
+use siphon_core::i18n::Translator;
+
+use crate::window;
+
+/// Reverse-DNS Freedesktop / Flatpak / AppStream application ID.
+pub const APP_ID: &str = "io.github.ethanffu.Siphon";
+
+/// Project repository and homepage URL.
+pub const REPOSITORY_URL: &str = "https://github.com/ethanffu/siphon";
+
+/// Initializes and runs the GTK4 + libadwaita application.
+pub fn run() -> glib::ExitCode {
+    let translator = Translator::from_system();
+
+    let app = adw::Application::builder().application_id(APP_ID).build();
+
+    app.connect_startup(|_| {
+        // Follow the host desktop's light/dark theme preference automatically.
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
+    });
+
+    app.connect_activate(move |app| {
+        if let Some(existing) = app.active_window() {
+            existing.present();
+            return;
+        }
+
+        let main_window = window::build_main_window(app, translator);
+        main_window.present();
+    });
+
+    app.run()
+}

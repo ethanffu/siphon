@@ -1,0 +1,138 @@
+# Siphon Architecture
+
+This document defines the architecture, module boundaries, dependency strategy, localization model, and packaging/release plan for **Siphon**.
+
+---
+
+## 1. Design Principles
+
+1. **Linux-native first**: Pure Rust with GTK4 and libadwaita (`gtk4-rs` / `libadwaita-rs`), adhering to GNOME Human Interface Guidelines (HIG), Wayland/X11 compatibility, and automatic system color-scheme integration.
+2. **Strict UI/Core separation**: All domain models, download orchestration, media processing abstractions, binary discovery, and translations live in `siphon-core` with zero GTK/GUI dependencies so business logic is fast to compile, headless-testable, and reusable.
+3. **Pragmatic external engines**: Delegate site extraction and media muxing/transcoding to battle-tested `yt-dlp` and `ffmpeg` behind narrow async Rust traits (`DownloadEngine`, `MediaProcessor`), keeping Siphon maintainable as upstream video platforms change.
+4. **Portable & distro-friendly**: Support both native Linux packages (`.deb`, `.rpm`, `.pacman`) using system packages and portable `AppImage` distributions with self-contained or user-managed tools.
+
+---
+
+## 2. Cargo Workspace Layout
+
+Siphon is structured as a two-crate Cargo workspace:
+
+```text
+siphon/
+├── Cargo.toml
+├── crates/
+│   ├── siphon-core/
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   │       ├── lib.rs         # Public crate exports
+│   │       ├── domain.rs      # MediaItem, FormatOption, DownloadMode, AudioFormat, TaskStatus, DownloadProgress, DownloadRequest, AppConfig
+│   │       ├── engine.rs      # DownloadEngine & MediaProcessor traits + yt-dlp/ffmpeg engine handles
+│   │       ├── deps.rs        # External binary locator ($APPDIR -> $XDG_DATA_HOME -> $PATH)
+│   │       ├── i18n.rs        # Bilingual en_US / zh_CN locale detection & compile-time-checked lookup
+│   │       └── error.rs       # Typed SiphonError & Result alias
+│   └── siphon-app/
+│       ├── Cargo.toml
+│       └── src/
+│           ├── main.rs        # Entrypoint (`siphon` binary)
+│           ├── app.rs         # AdwApplication lifecycle, theme setup, actions & About dialog
+│           └── window.rs      # AdwApplicationWindow, HeaderBar, ViewStack/ViewSwitcher views
+└── data/
+    ├── io.github.ethanffu.Siphon.desktop
+    └── io.github.ethanffu.Siphon.metainfo.xml
+```
+
+### Crate Responsibilities
+
+- **`siphon-core`**:
+  - No dependency on `gtk4`, `libadwaita`, or X11/Wayland libraries.
+  - Owns all serializable domain models, configuration structures, error types, trait boundaries, subprocess orchestration (M2+), dependency lookup, and i18n tables.
+  - Fully covered by `cargo test -p siphon-core` in headless environments.
+- **`siphon-app`**:
+  - Thin GTK4 + libadwaita presentation layer producing the `siphon` executable (`io.github.ethanffu.Siphon`).
+  - Bridges GTK's GLib main loop with async `siphon-core` operations via bounded channels (M2/M3).
+  - Never shells out to `yt-dlp` or `ffmpeg` directly.
+
+---
+
+## 3. Engine Abstraction (`DownloadEngine` & `MediaProcessor`)
+
+### Trait Boundaries
+
+`siphon-core::engine` defines two dyn-compatible async traits:
+
+- **`DownloadEngine`**:
+  - `probe(url, config) -> Result<MediaItem>`: Inspects a remote URL (e.g., `yt-dlp --dump-single-json --no-playlist`) and returns normalized metadata and available `FormatOption` entries.
+  - `download(request, on_progress) -> Result<PathBuf>`: Executes a download according to `DownloadMode` (`Video` or `AudioExtract`), streaming structured progress updates (`DownloadProgress`) back to the caller.
+- **`MediaProcessor`**:
+  - `extract_audio(input, output, format) -> Result<PathBuf>`: Extracts or transcodes audio to `Mp3`, `Flac`, `M4a`, or `Opus`.
+  - `mux_streams(video_input, audio_input, output) -> Result<PathBuf>`: Combines separated video and audio tracks without unnecessary video re-encoding (`-c:v copy`).
+
+### Platform Priorities: YouTube & Bilibili
+
+YouTube and Bilibili are first-class target platforms and shape the engine design:
+
+- **Separated DASH video/audio streams**: Both YouTube (high-resolution VP9/AV1/H.264) and Bilibili (`1080p+` / `4K` / `HDR`) serve video and audio as separate streams. The `yt-dlp` + `ffmpeg` pipeline passes `--ffmpeg-location` explicitly using Siphon's resolved `ffmpeg` binary and muxes streams cleanly into the target container (`mp4` / `mkv` / `webm`).
+- **Cookies & Authentication**: High-bitrate Bilibili streams (`1080P高码率`, `4K`) and age-/login-restricted YouTube videos require session cookies. `AppConfig` and `DownloadRequest` support both `--cookies-from-browser <browser>` (Firefox, Chromium, Chrome, Brave, Edge) and explicit Netscape `cookies.txt` file paths (`--cookies <path>`).
+- **Proxy Support**: Explicit `proxy_url` (`http://`, `https://`, `socks5://`) forwarded to `yt-dlp --proxy` so users behind corporate firewalls or regional routing setups do not need to modify global system proxy settings.
+- **Audio Extraction**: Supports both direct audio-only stream download + remux/transcode (`Mp3`, `Flac`, `M4a`, `Opus`) and local file audio extraction via `MediaProcessor`.
+
+---
+
+## 4. External Dependency Resolution Strategy
+
+Siphon relies on `yt-dlp`, `ffmpeg`, and `ffprobe` at runtime. Because packaging conventions differ sharply between distro packages and AppImage, `siphon-core::deps` resolves each tool deterministically in strict priority order:
+
+1. **`$APPDIR/usr/bin/<tool>`** (`ToolSource::AppImageBundle`)
+   - Used automatically when running inside an `AppImage` that bundles tool binaries.
+2. **`$XDG_DATA_HOME/siphon/bin/<tool>`** (`ToolSource::UserManaged`)
+   - Falls back to `$HOME/.local/share/siphon/bin/<tool>` when `XDG_DATA_HOME` is unset or empty.
+   - Enables future in-app auto-managed / self-updating `yt-dlp` binaries (important because video sites frequently break older distro-packaged `yt-dlp` releases) without requiring root privileges.
+3. **`$PATH`** (`ToolSource::SystemPath`)
+   - Standard system lookup used by native `.deb`, `.rpm`, and `.pacman` installations where the system package manager declares dependencies on `yt-dlp` and `ffmpeg`.
+
+Every candidate is verified to be an existing regular file with Unix executable bits (`mode & 0o111 != 0`). If a required tool is missing, Siphon surfaces a clear localized status report rather than crashing.
+
+---
+
+## 5. Bilingual Internationalization (`en_US` & `zh_CN`)
+
+Siphon ships with built-in English (`en_US`) and Simplified Chinese (`zh_CN`) translations in `siphon-core::i18n`:
+
+- **System locale auto-detection**: Evaluates `LC_ALL`, then `LC_MESSAGES`, then `LANG` (standard POSIX precedence).
+  - Tags starting with `zh` (e.g., `zh_CN.UTF-8`, `zh_SG`, `zh-Hans`) map to `Locale::ZhCn`.
+  - `C`, `POSIX`, `en*`, or unrecognized/unset locales default to `Locale::En`.
+  - `AppConfig::locale_override` allows users to override the UI language inside Preferences (planned for M3).
+- **AppImage-friendly static catalog**: Translations are compiled directly into the Rust binary via an exhaustive `TextKey` enum and `match` table. This avoids fragile runtime `.mo` locale directory resolution inside relocated AppImages and guarantees at compile time that every English string has a matching Simplified Chinese string.
+- **Desktop integration**: `data/io.github.ethanffu.Siphon.desktop` and `data/io.github.ethanffu.Siphon.metainfo.xml` include `zh_CN` localized names, comments, and descriptions for native launcher/software-center display.
+
+---
+
+## 6. Packaging & GitHub Actions Release Pipeline Plan
+
+### Continuous Integration (`.github/workflows/ci.yml`)
+
+Runs on every pull request and push to `main`:
+
+- Installs `libgtk-4-dev`, `libadwaita-1-dev`, and `pkg-config` on `ubuntu-latest`.
+- Enforces:
+  1. `cargo fmt --all -- --check`
+  2. `cargo clippy --workspace --all-targets -- -D warnings`
+  3. `cargo test --workspace`
+  4. `cargo build --workspace`
+
+### Planned Release Pipeline (Tagged Releases `vX.Y.Z`)
+
+A dedicated `.github/workflows/release.yml` workflow will build and attach artifacts for four Linux distribution formats on version tags:
+
+| Format | Build Mechanism | External Tool Handling |
+| --- | --- | --- |
+| **`.deb`** | `cargo-deb` on Ubuntu LTS | Declares `Depends: libgtk-4-1, libadwaita-1-0, ffmpeg, yt-dlp` (or `Recommends: yt-dlp` for user-managed updates) |
+| **`.rpm`** | `cargo-generate-rpm` / Fedora container | Declares `Requires: gtk4, libadwaita, ffmpeg-free` & `Recommends: yt-dlp` |
+| **`.pacman`** | Arch Linux container + `PKGBUILD` (`makepkg`) | Declares `depends=('gtk4' 'libadwaita' 'ffmpeg' 'yt-dlp')` |
+| **`AppImage`** | `linuxdeploy` + `linuxdeploy-plugin-gtk` | Bundles GTK4/libadwaita libs; optionally bundles or downloads `yt-dlp`/`ffmpeg` into `$APPDIR/usr/bin` or `$XDG_DATA_HOME/siphon/bin` |
+
+All packages install:
+- `/usr/bin/siphon`
+- `/usr/share/applications/io.github.ethanffu.Siphon.desktop`
+- `/usr/share/metainfo/io.github.ethanffu.Siphon.metainfo.xml`
+- Application icons under `/usr/share/icons/hicolor/scalable/apps/` (added in M3/M4)

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.ethanffu.Siphon</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <name>Siphon</name>
+  <name xml:lang="zh_CN">Siphon</name>
+  <summary>Linux-native video downloader and audio extractor</summary>
+  <summary xml:lang="zh_CN">Linux 原生视频下载与音频提取工具</summary>
+
+  <description>
+    <p>
+      Siphon is a Linux-native video downloader and audio extractor built with Rust,
+      GTK4, and libadwaita, powered by yt-dlp and ffmpeg.
+    </p>
+    <p xml:lang="zh_CN">
+      Siphon 是一款使用 Rust、GTK4 与 libadwaita 构建的 Linux 原生视频下载与音频提取工具，
+      底层由 yt-dlp 与 ffmpeg 驱动。
+    </p>
+    <ul>
+      <li>Download high-resolution videos from YouTube, Bilibili, and more with automatic stream muxing</li>
+      <li>Extract audio tracks directly to MP3, FLAC, M4A, or Opus</li>
+      <li>Native GNOME/Adwaita interface with automatic dark/light theme and bilingual UI</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">io.github.ethanffu.Siphon.desktop</launchable>
+
+  <url type="homepage">https://github.com/ethanffu/siphon</url>
+  <url type="bugtracker">https://github.com/ethanffu/siphon/issues</url>
+  <url type="vcs-browser">https://github.com/ethanffu/siphon</url>
+
+  <developer id="io.github.ethanffu">
+    <name>Siphon Contributors</name>
+  </developer>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-12-26">
+      <description>
+        <p>Initial Milestone 1 architecture and GTK4/libadwaita application scaffold.</p>
+      </description>
+    </release>
+  </releases>
+</component>
