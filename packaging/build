@@ -28,7 +28,7 @@ python3 packaging/notices.py > "$share/licenses/siphon/THIRD-PARTY"
 
 # Each native builder consumes the same staged tree.
 mkdir "$work/deb"
-cp -r "$root/usr" "$work/deb/"
+cp -R "$root/usr" "$work/deb/"
 mkdir "$work/deb/DEBIAN"
 printf '%s\n' 'Package: siphon' "Version: $version-1" 'Architecture: amd64' \
     'Section: video' 'Priority: optional' 'Maintainer: Siphon Contributors <ethanffu@users.noreply.github.com>' \
@@ -44,15 +44,18 @@ rpm -qpR "$out"/*.rpm
 
 sed "s/^pkgver=.*/pkgver=$version/" packaging/PKGBUILD > "$root/PKGBUILD"
 docker run --rm -v "$root:/pkg" -w /pkg archlinux:base-devel bash -ec '
-    useradd -u 1000 -m builder
-    chown 1000:1000 /pkg
-    runuser -u builder -- makepkg --nodeps
+    useradd -m builder
+    cp -R /pkg /tmp/build
+    cd /tmp/build
+    chown builder .
+    runuser -u builder -- env PACKAGER="Siphon Contributors <ethanffu@users.noreply.github.com>" makepkg --nodeps
+    cp *.pkg.tar.zst /pkg/
 '
 cp "$root"/*.pkg.tar.zst "$out/"
 
 app=$work/AppDir
 mkdir "$app"
-cp -r "$root/usr" "$app/"
+cp -R "$root/usr" "$app/"
 install -m755 packaging/AppRun "$app/"
 cp data/"$id".{desktop,svg} "$app/"
 ln -s "$id.svg" "$app/.DirIcon"
@@ -64,4 +67,4 @@ image=$out/Siphon-$version-x86_64.AppImage
 cat "$work/runtime" "$work/fs" > "$image"
 chmod +x "$image"
 "$image" --appimage-version
-(cd "$out" && sha256sum *.deb *.rpm *.pkg.tar.zst *.AppImage > SHA256SUMS)
+(cd "$out" && sha256sum -- *.deb *.rpm *.pkg.tar.zst *.AppImage > SHA256SUMS)

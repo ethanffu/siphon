@@ -1,10 +1,12 @@
 #!/bin/sh
 set -eu
-export APPDIR="$(cd "$(dirname "$0")" && pwd)"
+APPDIR="$(cd "$(dirname "$0")" && pwd)"
+export APPDIR
 export XDG_DATA_DIRS="$APPDIR/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
 # Only elevate the system package manager, never the application.
 if [ "${1:-}" = --install-tools ]; then
+    # shellcheck source=/dev/null
     . /etc/os-release
     case "$ID" in
         ubuntu|debian) set -- /usr/bin/apt-get install yt-dlp ffmpeg ;;
