@@ -201,23 +201,24 @@ impl YtDlpEngine {
     }
 }
 
-fn selector(r: &DownloadRequest) -> Result<String> {
+/// Best available video + best audio, merging separate streams, with combined fallback.
+/// Audio prefers the best audio-only stream but falls back to the best combined stream,
+/// which yt-dlp extracts without re-encoding through `--audio-format best`.
+fn selector(mode: DownloadMode) -> &'static str {
+    match mode {
+        DownloadMode::Video => "bv*+ba/b",
+        DownloadMode::AudioExtract => "ba/b",
+    }
+}
+
+fn download_args(r: &DownloadRequest) -> Vec<&'static str> {
+    let mut args = vec!["-f", selector(r.mode)];
     if r.mode == DownloadMode::AudioExtract {
-        return Ok("ba/b".into());
+        args.extend(["-x", "--audio-format", "best"]);
+    } else {
+        args.extend(["--merge-output-format", "mkv"]);
     }
-    let Some(id) = &r.format_selector else {
-        return Ok("bv+ba/b".into());
-    };
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
-        return Err(SiphonError::InvalidInput(TextKey::ChooseQuality));
-    }
-    Ok(format!(
-        "{id}[vcodec!=none][acodec=none]+ba/{id}[vcodec!=none][acodec!=none]"
-    ))
+    args
 }
 
 impl DownloadEngine for YtDlpEngine {
@@ -271,14 +272,8 @@ impl DownloadEngine for YtDlpEngine {
                 "after_move:result %(filepath)j",
                 "-o",
                 "%(title).120B [%(id).50B].%(ext)s",
-                "-f",
-                &selector(r)?,
             ]);
-            if r.mode == DownloadMode::AudioExtract {
-                cmd.args(["-x", "--audio-format", r.audio_format.extension()]);
-            } else {
-                cmd.args(["--merge-output-format", "mkv"]);
-            }
+            cmd.args(download_args(r));
             cmd.args(["--", &r.url]);
             let mut transfer = Transfer::default();
             let mut output = None;
@@ -406,5 +401,29 @@ mod tests {
         assert!(build("--exec", None, None).is_err());
         assert!(build(URL, Some("file:///tmp"), None).is_err());
         assert!(build(URL, None, Some("invalid")).is_err());
+    }
+
+    #[test]
+    fn selectors_always_pick_best_streams() {
+        let request = |mode| DownloadRequest {
+            url: URL.into(),
+            mode,
+            output_dir: PathBuf::from("/tmp"),
+            proxy_url: None,
+            cookies_from_browser: None,
+            cookies_file: None,
+        };
+        assert_eq!(selector(DownloadMode::Video), "bv*+ba/b");
+        assert_eq!(selector(DownloadMode::AudioExtract), "ba/b");
+        assert_eq!(
+            download_args(&request(DownloadMode::Video)),
+            ["-f", "bv*+ba/b", "--merge-output-format", "mkv"]
+        );
+        let audio = download_args(&request(DownloadMode::AudioExtract));
+        assert_eq!(audio, ["-f", "ba/b", "-x", "--audio-format", "best"]);
+        assert!(!audio.iter().any(|arg| matches!(
+            *arg,
+            "mp3" | "flac" | "m4a" | "opus" | "libmp3lame" | "libopus"
+        )));
     }
 }

@@ -200,18 +200,13 @@ impl Session {
             Job::Download(r, title, metadata) => (
                 title.clone(),
                 if r.mode == DownloadMode::AudioExtract {
-                    K::AudioOnly
+                    K::Audio
                 } else {
                     K::Video
                 },
                 metadata.clone(),
             ),
-            Job::Local {
-                input,
-                audio,
-                output,
-                ..
-            } => (
+            Job::Local { input, output, .. } => (
                 Some(
                     input
                         .file_name()
@@ -219,11 +214,7 @@ impl Session {
                         .to_string_lossy()
                         .into_owned(),
                 ),
-                if audio.is_some() {
-                    K::Mux
-                } else {
-                    K::AudioExtractTitle
-                },
+                K::AudioExtractTitle,
                 output
                     .extension()
                     .unwrap_or_default()

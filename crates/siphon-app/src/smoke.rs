@@ -1,8 +1,9 @@
-//! Opt-in GTK integration test with a local synthetic audio source.
+//! Opt-in GTK integration tests with local synthetic media and fixture tools.
 use gtk4::{self as gtk, gio, glib};
 use libadwaita::{self as adw, prelude::*};
 use siphon_core::{AppConfig, Locale, TextKey as K, Translator};
 use std::{
+    path::Path,
     process::Command,
     time::{Duration, Instant},
 };
@@ -28,6 +29,63 @@ pub(crate) fn find<T: IsA<gtk::Widget>>(
 fn button(root: &gtk::Widget, text: &str) -> gtk::Button {
     find(root, &|b: &gtk::Button| b.label().as_deref() == Some(text)).unwrap()
 }
+fn visible_button(root: &gtk::Widget, text: &str) -> bool {
+    find(root, &|b: &gtk::Button| {
+        b.label().as_deref() == Some(text) && b.is_visible()
+    })
+    .is_some()
+}
+fn label_contains(root: &gtk::Widget, needle: &str) -> bool {
+    let needle = needle.to_string();
+    find(root, &|l: &gtk::Label| {
+        l.is_visible() && l.text().contains(needle.as_str())
+    })
+    .is_some()
+}
+fn custom_entry(root: &gtk::Widget, title: &str) -> gtk::Entry {
+    let row = find::<adw::PreferencesRow>(root, &|row| row.title() == title)
+        .unwrap_or_else(|| panic!("missing row {title}"));
+    find::<gtk::Entry>(row.upcast_ref(), &|_| true).expect("embedded entry")
+}
+fn find_drop_target(root: &gtk::Widget, name: &str) -> Option<gtk::DropTarget> {
+    let controllers = root.observe_controllers();
+    for i in 0..controllers.n_items() {
+        if let Some(item) = controllers.item(i)
+            && let Ok(target) = item.downcast::<gtk::DropTarget>()
+            && target.name().as_deref() == Some(name)
+        {
+            return Some(target);
+        }
+    }
+    let mut child = root.first_child();
+    while let Some(node) = child {
+        if let Some(target) = find_drop_target(&node, name) {
+            return Some(target);
+        }
+        child = node.next_sibling();
+    }
+    None
+}
+/// Simulates the GtkDropTarget "drop" signal with a local file.
+pub(crate) fn drop_file(root: &gtk::Widget, path: &Path) {
+    use glib::translate::{FromGlib, ToGlibPtr};
+    let target = find_drop_target(root, "siphon-drop-file").expect("file drop target");
+    let file = gio::File::for_path(path);
+    let inner = file.to_value();
+    let outer = unsafe {
+        glib::Value::from_type_unchecked(glib::Type::from_glib(
+            glib::gobject_ffi::g_value_get_type(),
+        ))
+    };
+    unsafe {
+        glib::gobject_ffi::g_value_set_boxed(
+            outer.to_glib_none().0 as *mut _,
+            inner.to_glib_none().0 as *const _,
+        );
+    }
+    let accepted = target.emit_by_name::<bool>("drop", &[&outer, &0.0_f64, &0.0_f64]);
+    assert!(accepted, "drop handler should accept {}", path.display());
+}
 #[track_caller]
 fn wait_until(done: impl Fn() -> bool) {
     let start = Instant::now();
@@ -36,6 +94,17 @@ fn wait_until(done: impl Fn() -> bool) {
         glib::MainContext::default().iteration(false);
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+fn run_ffmpeg(args: &[&str], output: &Path) {
+    assert!(
+        Command::new("ffmpeg")
+            .args(["-v", "error"])
+            .args(args)
+            .arg(output)
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 #[test]
 #[ignore = "requires a GTK display, FFmpeg and ffprobe"]
@@ -49,13 +118,36 @@ fn bilingual_queue() {
     for locale in [Locale::En, Locale::ZhCn] {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("sample.wav");
-        assert!(
-            Command::new("ffmpeg")
-                .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1"])
-                .arg(&source)
-                .status()
-                .unwrap()
-                .success()
+        run_ffmpeg(&["-f", "lavfi", "-i", "sine=duration=1"], &source);
+        let corrupt = dir.path().join("broken.mkv");
+        std::fs::write(&corrupt, b"not media").unwrap();
+        let multi = dir.path().join("multi.mkv");
+        run_ffmpeg(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=2",
+                "-map",
+                "0:a",
+                "-map",
+                "1:a",
+                "-c:a:0",
+                "aac",
+                "-ac:a:0",
+                "2",
+                "-c:a:1",
+                "flac",
+                "-ac:a:1",
+                "1",
+                "-metadata:s:a:1",
+                "language=zho",
+            ],
+            &multi,
         );
         let tr = Translator::new(locale);
         let defaults = AppConfig {
@@ -72,48 +164,77 @@ fn bilingual_queue() {
         assert_eq!(stack.visible_child_name().as_deref(), Some("download"));
         stack.set_visible_child_name("tools");
         let local = stack.visible_child().unwrap();
-        let input = find(&local, &|e: &adw::EntryRow| e.title() == tr.get(K::Input)).unwrap();
-        let edit = find::<gtk::ToggleButton>(&local, &|b| {
-            b.tooltip_text().as_deref() == Some(tr.get(K::EditPath))
-        })
-        .unwrap();
-        assert!(!input.is_visible());
-        edit.emit_clicked();
-        assert!(input.is_visible());
-        input.set_text(source.to_str().unwrap());
-        edit.emit_clicked();
-        assert!(!input.is_visible());
+        let add = button(&local, tr.get(K::Add));
+        // Empty drop zone with no manual Analyze step and no merge form.
+        assert!(
+            find::<gtk::Label>(&local, &|l| {
+                l.is_visible() && l.text() == tr.get(K::DropHere)
+            })
+            .is_some()
+        );
+        assert!(visible_button(&local, tr.get(K::ChooseFile)));
+        assert!(!add.is_visible());
+        assert!(!label_contains(&local, "Merge Video and Audio"));
+        assert!(!label_contains(&local, "合并视频和音频"));
+        assert!(
+            find::<gtk::Button>(&local, &|b| b.label().as_deref() == Some(tr.get(K::Probe)))
+                .is_none()
+        );
+        assert!(find::<gtk::Label>(&local, &|l| l.text() == tr.get(K::Analyzing)).is_none());
+
+        // A corrupt file reports an inline error with retry and change-file paths.
+        drop_file(&local, &corrupt);
+        wait_until(|| {
+            find::<gtk::Label>(&local, &|l| l.is_visible() && l.has_css_class("error")).is_some()
+        });
+        assert!(visible_button(&local, tr.get(K::Retry)));
+        assert!(visible_button(&local, tr.get(K::ChangeFile)));
+        assert!(!add.is_visible());
+        button(&local, tr.get(K::Retry)).emit_clicked();
+        wait_until(|| {
+            find::<gtk::Label>(&local, &|l| l.is_visible() && l.has_css_class("error")).is_some()
+        });
+        assert!(!add.is_visible());
+
+        // Dropping a valid file analyzes it automatically without an Analyze click.
+        drop_file(&local, &source);
+        wait_until(|| add.is_sensitive());
+        assert!(add.is_visible());
         assert!(
             find::<gtk::Label>(&local, &|l| l.text() == "sample.wav"
                 && l.tooltip_text().as_deref() == source.to_str())
             .is_some()
         );
-        let add = button(&local, tr.get(K::Add));
-        click_label(&local, tr.get(K::Probe));
-        wait_until(|| add.is_sensitive());
-        assert!(
-            find::<adw::ComboRow>(&local, &|r| r.title() == tr.get(K::Track) && r.is_visible())
-                .is_some()
-        );
-        let titles = [K::Input, K::Format, K::Filename, K::Destination, K::Track];
-        let rows = titles.map(|key| {
-            find::<adw::PreferencesRow>(&local, &|r| r.title() == tr.get(key) && r.is_visible())
+        assert!(label_contains(&local, "WAV · 0:01"), "{locale:?}");
+        assert!(label_contains(&local, tr.get(K::Mono)));
+        let format_row = find::<adw::ComboRow>(&local, &|r| r.title() == tr.get(K::Format))
+            .expect("audio format dropdown");
+        let formats: Vec<_> = {
+            let model = format_row
+                .model()
                 .unwrap()
-        });
+                .downcast::<gtk::StringList>()
+                .unwrap();
+            (0..model.n_items())
+                .map(|i| model.string(i).unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(formats, ["MP3", "M4A", "FLAC", "Opus"]);
+        assert_eq!(format_row.selected(), 0);
+        let track_row = find::<adw::ComboRow>(&local, &|r| r.title() == tr.get(K::Track))
+            .expect("track selector exists but hidden for one track");
+        assert!(!track_row.is_visible());
+        let name_row = custom_entry(&local, tr.get(K::Filename));
+        assert_eq!(name_row.text(), "sample");
+        let folder_row = custom_entry(&local, tr.get(K::Destination));
         assert_eq!(
-            rows[2].title(),
-            if locale == Locale::En {
-                "Output name"
-            } else {
-                "输出文件名"
-            }
+            crate::flow::expand_home(Path::new(folder_row.text().as_str())),
+            dir.path()
         );
-        wait_until(|| rows.iter().all(|r| r.height() > 0));
-        let y = rows.map(|r| r.compute_bounds(&local).unwrap().y());
-        assert!(y.windows(2).all(|pair| pair[0] < pair[1]), "{y:?}");
+        // Output name is directly editable without a pencil toggle.
+        assert!(find::<gtk::ToggleButton>(&local, &|_| true).is_none());
         add.emit_clicked();
         add.emit_clicked();
-        input.set_text("");
         stack.set_visible_child_name("queue");
         let queue = stack.visible_child().unwrap();
         let page = stack.page(&queue);
@@ -134,80 +255,62 @@ fn bilingual_queue() {
         wait_until(|| page.badge_number() == 0);
         assert!(output.exists());
         stack.set_visible_child_name("tools");
-        let merge = find::<adw::PreferencesGroup>(&local, &|group| group.title() == tr.get(K::Mux))
-            .unwrap();
-        let form = merge.upcast_ref();
-        let video = dir.path().join("中文 片段 [1] &.mkv");
-        assert!(
-            Command::new("ffmpeg")
-                .args([
-                    "-v",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    "color=size=64x64:d=5",
-                    "-c:v",
-                    "mpeg4"
-                ])
-                .arg(&video)
-                .status()
+        let local = stack.visible_child().unwrap();
+        let add = button(&local, tr.get(K::Add));
+
+        // Multi-track files reveal the track selector and update summary metadata.
+        drop_file(&local, &multi);
+        wait_until(|| add.is_sensitive());
+        let track_row = find::<adw::ComboRow>(&local, &|r| r.title() == tr.get(K::Track)).unwrap();
+        wait_until(|| track_row.is_visible());
+        assert_eq!(
+            track_row
+                .model()
                 .unwrap()
-                .success()
-        );
-        let set = |k, path: &std::path::Path| {
-            find::<adw::EntryRow>(form, &|r| r.title() == tr.get(k))
+                .downcast::<gtk::StringList>()
                 .unwrap()
-                .set_text(path.to_str().unwrap())
-        };
-        set(K::VideoInput, &video);
-        let merge_add = button(form, tr.get(K::Add));
-        click_label(form, tr.get(K::Probe));
-        wait_until(|| find::<gtk::Label>(form, &|l| l.text() == tr.get(K::NeedAudio)).is_some());
-        assert!(!merge_add.is_sensitive());
-        set(K::AudioInput, &source);
-        click_label(form, tr.get(K::Retry));
-        wait_until(|| merge_add.is_sensitive());
-        assert!(
-            find::<gtk::Label>(form, &|l| l.is_visible() && l.text() == tr.get(K::Mismatch))
-                .is_some()
+                .n_items(),
+            2
         );
-        merge_add.emit_clicked();
+        assert_eq!(track_row.selected(), 0);
+        assert!(label_contains(&local, "MKV"));
+        assert!(label_contains(&local, "AAC"));
+        assert!(label_contains(&local, tr.get(K::Stereo)));
+        track_row.set_selected(1);
+        wait_until(|| label_contains(&local, "FLAC"));
+        assert!(label_contains(&local, tr.get(K::Mono)));
+        assert_eq!(custom_entry(&local, tr.get(K::Filename)).text(), "multi");
+        // Add to queue uses the selected track and audio format.
+        let name_row = custom_entry(&local, tr.get(K::Filename));
+        name_row.set_text("multi-out");
+        let format_row =
+            find::<adw::ComboRow>(&local, &|r| r.title() == tr.get(K::Format)).unwrap();
+        format_row.set_selected(2);
+        add.emit_clicked();
         stack.set_visible_child_name("queue");
         wait_until(|| page.badge_number() == 0);
-        assert!(dir.path().join("中文 片段 [1] &-mux.mkv").exists());
-        let first = find::<gtk::Label>(&queue, &|l| l.has_css_class("heading")).unwrap();
-        assert_eq!(first.text(), "中文 片段 [1] &.mkv");
+        let extracted = dir.path().join("multi-out.flac");
+        assert!(extracted.metadata().unwrap().len() > 0);
+        assert!(find::<gtk::Label>(&queue, &|l| l.text() == "multi.mkv").is_some());
         button(&queue, tr.get(K::Clear)).emit_clicked();
         assert!(find(&queue, &|p: &adw::StatusPage| p.is_visible()).is_some());
+
+        // Preferences remains localizable and preserves the Tools folder display.
         window.lookup_action("preferences").unwrap().activate(None);
         wait_until(|| window.visible_dialog().is_some());
         let dialog = window.visible_dialog().unwrap();
         assert_eq!(dialog.title(), tr.get(K::Preferences));
         dialog.close();
         wait_until(|| window.visible_dialog().is_none());
-        let edit = find::<gtk::ToggleButton>(&local, &|b| {
-            b.tooltip_text().as_deref() == Some(tr.get(K::EditPath))
-        })
-        .unwrap();
-        assert!(!input.is_visible());
-        edit.emit_clicked();
-        assert!(input.is_visible());
-        input.set_text(source.to_str().unwrap());
-        edit.emit_clicked();
-        assert!(!input.is_visible());
-        assert!(
-            find::<gtk::Label>(&local, &|l| l.text() == "sample.wav"
-                && l.tooltip_text().as_deref() == source.to_str())
-            .is_some()
-        );
-        click_label(&local, tr.get(K::Probe));
+
+        // Closing with unfinished work asks for confirmation.
+        stack.set_visible_child_name("tools");
+        let local = stack.visible_child().unwrap();
+        let add = button(&local, tr.get(K::Add));
+        drop_file(&local, &source);
         wait_until(|| add.is_sensitive());
-        assert!(
-            find::<adw::ComboRow>(&local, &|r| r.title() == tr.get(K::Track) && r.is_visible())
-                .is_some()
-        );
-        add.emit_clicked();
+        let name_row = custom_entry(&local, tr.get(K::Filename));
+        name_row.set_text("closing");
         add.emit_clicked();
         window.close();
         wait_until(|| window.visible_dialog().is_some());
@@ -271,7 +374,8 @@ case "$*" in
   *) exit 1 ;;
 esac
 "#,
-    ).unwrap();
+    )
+    .unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
     fs::copy(&tool, bin.join("ffmpeg")).unwrap();
     adw::init().unwrap();
@@ -295,6 +399,7 @@ esac
     let root = window.upcast_ref::<gtk::Widget>();
     let stack = find::<adw::ViewStack>(root, &|_| true).unwrap();
     let download = stack.visible_child().unwrap();
+    let tools = stack.child_by_name("tools").unwrap();
     let queue = stack.child_by_name("queue").unwrap();
     let page = stack.page(&queue);
     let combo =
@@ -305,12 +410,12 @@ esac
     url.set_text("https://example.invalid/test");
     let browser = combo(&download, en.get(K::Browser));
     browser.set_selected(1);
-    let quality = find(&download, &|r: &adw::ActionRow| {
+    let save_as = find(&download, &|r: &adw::ActionRow| {
         r.title() == en.get(K::Mode)
     })
     .unwrap();
-    assert_eq!(quality.subtitle().as_deref(), Some("Video"));
-    let menu_button = find(quality.upcast_ref(), &|_: &gtk::MenuButton| true).unwrap();
+    assert_eq!(save_as.subtitle().as_deref(), Some("Video"));
+    let menu_button = find(save_as.upcast_ref(), &|_: &gtk::MenuButton| true).unwrap();
     let probe = find(&download, &|l: &gtk::Label| l.text() == en.get(K::Probe))
         .unwrap()
         .ancestor(gtk::Button::static_type())
@@ -324,11 +429,15 @@ esac
     };
     let dialog = preferences();
     let prefs = dialog.upcast_ref();
-    for group in [&download, prefs] {
-        let folder = entry(group, en.get(K::Destination));
-        assert!(folder.text().starts_with("~/"));
-        assert_eq!(crate::flow::output_dir(&folder), dir.path());
-    }
+    let folder = entry(&download, en.get(K::Destination));
+    assert!(folder.text().starts_with("~/"));
+    assert_eq!(crate::flow::output_dir(&folder), dir.path());
+    let tools_folder = custom_entry(&tools, en.get(K::Destination));
+    assert!(tools_folder.text().starts_with("~/"));
+    assert_eq!(
+        crate::flow::expand_home(Path::new(tools_folder.text().as_str())),
+        dir.path()
+    );
     entry(prefs, en.get(K::Destination)).set_text("~");
     let language = combo(prefs, en.get(K::Language));
     let cookies = entry(prefs, en.get(K::Cookies));
@@ -351,6 +460,7 @@ esac
     assert_eq!(browser.selected(), 1);
     assert_eq!(url.text(), "https://example.invalid/test");
     assert_eq!(page.title().as_deref(), Some(zh.get(K::TabQueue)));
+    assert!(find::<gtk::Label>(&tools, &|l| l.text() == zh.get(K::DropHere)).is_some());
     assert!(
         find::<adw::PreferencesGroup>(prefs, &|group| group.title()
             == zh.get(K::DependenciesGroupTitle))
@@ -358,6 +468,7 @@ esac
     );
     language.set_selected(0);
     assert_eq!(dialog.title(), en.get(K::Preferences));
+    assert!(find::<gtk::Label>(&tools, &|l| l.text() == en.get(K::DropHere)).is_some());
     language.set_selected(2);
     button(prefs, zh.get(K::Apply)).emit_clicked();
     wait_until(|| window.visible_dialog().is_none());
@@ -375,24 +486,25 @@ esac
     let settings = window.settings();
     settings.set_gtk_enable_animations(false);
     wait_until(|| menu_button.is_mapped());
+    // Save as has exactly two first-level choices: Video and Audio.
     menu_button.popup();
     let pop = menu_button.popover().unwrap();
     wait_until(|| pop.is_mapped());
-    let levels =
-        find::<gtk::Stack>(pop.upcast_ref(), &|s| s.child_by_name("root").is_some()).unwrap();
-    let root_menu = levels.visible_child().unwrap();
-    assert!(find::<gtk::Label>(&root_menu, &|l| l.text() == "MP3").is_none());
-    click_label(&root_menu, zh.get(K::Audio));
-    assert_eq!(levels.visible_child_name().as_deref(), Some("audio"));
-    for name in ["MP3", "M4A (AAC)", "FLAC", "Opus"] {
-        assert!(find(pop.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some());
+    fn labels(root: &gtk::Widget, found: &mut Vec<String>) {
+        if let Some(label) = root.downcast_ref::<gtk::Label>() {
+            found.push(label.text().to_string());
+        }
+        let mut child = root.first_child();
+        while let Some(node) = child {
+            labels(&node, found);
+            child = node.next_sibling();
+        }
     }
-    let back = find::<gtk::Button>(&levels.visible_child().unwrap(), &|b| {
-        b.tooltip_text().as_deref() == Some(zh.get(K::Back))
-    })
-    .unwrap();
-    back.emit_clicked();
-    assert_eq!(levels.visible_child_name().as_deref(), Some("root"));
+    let mut choices = vec![];
+    labels(pop.upcast_ref(), &mut choices);
+    assert_eq!(choices, [zh.get(K::Video), zh.get(K::Audio)]);
+    crate::smoke::click_label(pop.upcast_ref(), zh.get(K::Audio));
+    assert_eq!(save_as.subtitle().as_deref(), Some(zh.get(K::Audio)));
     menu_button.popdown();
     probe.emit_clicked();
     probe.emit_clicked();
@@ -405,25 +517,28 @@ esac
         .is_some()
     );
     wait_until(|| probe.is_sensitive());
-    assert_eq!(quality.subtitle().as_deref(), Some(zh.get(K::Best)));
+    assert_eq!(save_as.subtitle().as_deref(), Some(zh.get(K::Audio)));
+    // Audio keeps the best original stream, summarized without transcode targets.
+    assert!(label_contains(&download, "AAC"));
+    assert!(label_contains(&download, "M4A"));
     wait_until(|| menu_button.is_mapped());
     menu_button.popup();
     let pop = menu_button.popover().unwrap();
     wait_until(|| pop.is_mapped());
     wait_until(|| pop.width() > 0);
     assert!(pop.width() <= window.width());
-    click_label(pop.upcast_ref(), zh.get(K::Video));
-    let list = find::<gtk::ListView>(pop.upcast_ref(), &|_| true).unwrap();
-    assert_eq!(list.model().unwrap().n_items(), 1);
-    list.emit_by_name::<()>("activate", &[&0u32]);
+    crate::smoke::click_label(pop.upcast_ref(), zh.get(K::Video));
+    assert_eq!(save_as.subtitle().as_deref(), Some(zh.get(K::Video)));
+    assert!(label_contains(&download, "1080p"));
     let add = button(&download, zh.get(K::Add));
     add.emit_clicked();
     add.emit_clicked();
     let preview = preferences();
     combo(preview.upcast_ref(), zh.get(K::Language)).set_selected(1);
     assert_eq!(page.badge_number(), 2);
-    assert!(quality.subtitle().unwrap().contains("#42"));
-    assert!(find::<gtk::Label>(&download, &|l| l.text() == "Sample").is_some());
+    assert_eq!(save_as.subtitle().as_deref(), Some(en.get(K::Video)));
+    assert!(label_contains(&download, "1080p"));
+    assert!(label_contains(&download, "Sample"));
     assert!(find::<gtk::Label>(&queue, &|l| l.text() == en.get(K::Pending)).is_some());
     assert_eq!(add.label().as_deref(), Some(en.get(K::Add)));
     wait_until(|| page.badge_number() == 0);
@@ -436,29 +551,40 @@ esac
     assert!(args.lines().all(|line| line.contains("--cookies ")
         && line.contains("--proxy http://proxy.invalid")
         && !line.contains("--cookies-from-browser")));
-    assert_eq!(args.matches("-f 42[").count(), 2);
+    assert_eq!(
+        args.matches("-f bv*+ba/b --merge-output-format mkv")
+            .count(),
+        2
+    );
+    // Choosing Audio keeps the original stream and never selects a transcode target.
     menu_button.popup();
-    click_label(&root_menu, zh.get(K::Audio));
-    assert!(quality.subtitle().unwrap().contains("#42"));
-    click_label(pop.upcast_ref(), "FLAC");
-    assert_eq!(quality.subtitle().as_deref(), Some("FLAC"));
+    let pop = menu_button.popover().unwrap();
+    wait_until(|| pop.is_mapped());
+    crate::smoke::click_label(pop.upcast_ref(), zh.get(K::Audio));
+    assert_eq!(save_as.subtitle().as_deref(), Some(zh.get(K::Audio)));
     add.emit_clicked();
     wait_until(|| page.badge_number() == 0);
     let args = fs::read_to_string(config.join("args")).unwrap();
     let last = args.lines().last().unwrap();
     assert!(
-        last.contains("-f ba/b") && last.contains("--audio-format flac"),
+        last.contains("-f ba/b")
+            && last.contains("-x --audio-format best")
+            && !last.contains("--audio-format mp3")
+            && !last.contains("--audio-format flac")
+            && !last.contains("--audio-format m4a")
+            && !last.contains("--audio-format opus"),
         "{last}"
     );
     menu_button.popup();
-    click_label(&root_menu, zh.get(K::Video));
-    assert_eq!(quality.subtitle().as_deref(), Some("FLAC"));
-    list.emit_by_name::<()>("activate", &[&0u32]);
-    assert!(quality.subtitle().unwrap().contains("#42"));
+    let pop = menu_button.popover().unwrap();
+    wait_until(|| pop.is_mapped());
+    crate::smoke::click_label(pop.upcast_ref(), zh.get(K::Video));
+    assert_eq!(save_as.subtitle().as_deref(), Some(zh.get(K::Video)));
+    menu_button.popdown();
     probe.emit_clicked();
     url.set_text("changed");
     wait_until(|| probe.is_sensitive());
-    assert_eq!(quality.subtitle().as_deref(), Some(zh.get(K::Video)));
+    assert_eq!(save_as.subtitle().as_deref(), Some(zh.get(K::Video)));
     probe.emit_clicked();
     wait_until(|| probe.is_sensitive());
     assert!(find(&download, &|l: &gtk::Label| l.text() == zh.get(K::Retry)).is_some());

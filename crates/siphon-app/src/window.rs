@@ -29,7 +29,20 @@ pub fn build_main_window(
     );
     download_page.set_needs_attention(false);
 
-    let tools_view = adw::PreferencesPage::new();
+    let tools_body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    tools_body.set_margin_top(12);
+    tools_body.set_margin_bottom(12);
+    tools_body.set_margin_start(12);
+    tools_body.set_margin_end(12);
+    let tools_clamp = adw::Clamp::builder()
+        .maximum_size(600)
+        .child(&tools_body)
+        .build();
+    let tools_view = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&tools_clamp)
+        .build();
     let tools_page = stack.add_titled_with_icon(
         &tools_view,
         Some("tools"),
@@ -43,7 +56,7 @@ pub fn build_main_window(
         .lang
         .text(&download_page, "title", TextKey::TabDownload);
     session.lang.text(&tools_page, "title", TextKey::Tools);
-    crate::tools::populate(&tools_view, session.clone(), &defaults);
+    crate::tools::populate(&tools_body, session.clone(), &defaults);
     let header_switcher = adw::ViewSwitcher::builder()
         .stack(&stack)
         .policy(adw::ViewSwitcherPolicy::Wide)

@@ -82,10 +82,10 @@ impl FormatOption {
 /// High-level download workflow mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum DownloadMode {
-    /// Download video (muxing separated video/audio streams when required).
+    /// Download the best available video, merging separated video/audio streams when required.
     #[default]
     Video,
-    /// Download and extract/transcode the audio track only.
+    /// Download the best original audio stream without re-encoding.
     AudioExtract,
 }
 
@@ -132,7 +132,7 @@ impl AudioFormat {
         match self {
             Self::Mp3 => "MP3",
             Self::Flac => "FLAC",
-            Self::M4a => "M4A (AAC)",
+            Self::M4a => "M4A",
             Self::Opus => "Opus",
         }
     }
@@ -211,12 +211,8 @@ impl DownloadProgress {
 pub struct DownloadRequest {
     /// Target media URL.
     pub url: String,
-    /// Whether to download video or extract audio.
+    /// Whether to download best video or preserve the best original audio stream.
     pub mode: DownloadMode,
-    /// Optional video format ID from the probe. Audio mode selects the best audio.
-    pub format_selector: Option<String>,
-    /// Target audio format when `mode == DownloadMode::AudioExtract`.
-    pub audio_format: AudioFormat,
     /// Destination directory for the output file.
     pub output_dir: PathBuf,
     /// Optional proxy URL (`http://`, `https://`, `socks5://`).
@@ -234,7 +230,7 @@ pub struct AppConfig {
     pub output_dir: PathBuf,
     /// Default download mode selected in the UI.
     pub default_mode: DownloadMode,
-    /// Default target audio format for audio extraction.
+    /// Default target audio format for local media conversion in Tools.
     pub default_audio_format: AudioFormat,
     /// Maximum number of concurrent downloads in the queue.
     pub max_concurrent_downloads: usize,
@@ -318,6 +314,7 @@ mod tests {
         assert_eq!(AudioFormat::M4a.extension(), "m4a");
         assert_eq!(AudioFormat::Opus.extension(), "opus");
         assert_eq!(AudioFormat::Opus.ffmpeg_codec(), "libopus");
+        assert_eq!(AudioFormat::M4a.label(), "M4A");
     }
 
     #[test]

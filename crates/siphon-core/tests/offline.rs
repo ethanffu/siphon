@@ -14,7 +14,7 @@ fn script(dir: &Path, body: &str) -> PathBuf {
 }
 
 #[tokio::test]
-async fn selected_streams_and_private_cookies() {
+async fn video_uses_best_streams_with_private_cookies() {
     let tmp = tempfile::tempdir().unwrap();
     let jar = tmp.path().join("original cookies.txt");
     fs::write(&jar, "# Netscape HTTP Cookie File\n").unwrap();
@@ -24,7 +24,7 @@ async fn selected_streams_and_private_cookies() {
 test -f cookies.txt
 echo changed >cookies.txt
 while [ "$1" != "-f" ]; do shift; done
-test "$2" = '30080-1[vcodec!=none][acodec=none]+ba/30080-1[vcodec!=none][acodec!=none]'
+test "$2" = 'bv*+ba/b'
 shift 2
 test "$1" = '--merge-output-format'
 test "$2" = 'mkv'
@@ -37,11 +37,9 @@ printf 'result "%s/sample file.mkv"\n' "$PWD"
 "#,
     );
     let engine = YtDlpEngine::new(fixture, Some("/fake/ffmpeg".into()));
-    let mut req = DownloadRequest {
+    let req = DownloadRequest {
         url: "https://example.invalid/watch?v=sample&list=one".into(),
         mode: DownloadMode::Video,
-        format_selector: Some("30080-1".into()),
-        audio_format: AudioFormat::Mp3,
         output_dir: tmp.path().join("output"),
         proxy_url: None,
         cookies_from_browser: None,
@@ -65,12 +63,56 @@ printf 'result "%s/sample file.mkv"\n' "$PWD"
         fs::read_to_string(jar).unwrap(),
         "# Netscape HTTP Cookie File\n"
     );
-    req.format_selector = Some("137,18".into());
-    assert!(matches!(
-        engine.download(&req, Box::new(|_| {})).await,
-        Err(SiphonError::InvalidInput(_))
-    ));
     assert_eq!(fs::read_dir(req.output_dir).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn audio_keeps_best_original_stream_without_reencoding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fixture = script(
+        tmp.path(),
+        r#"
+for arg in "$@"; do
+  case "$arg" in mp3|flac|m4a|opus|aac|libmp3lame|libopus) exit 9;; esac
+done
+while [ "$1" != "-f" ]; do shift; done
+test "$2" = 'ba/b'
+shift 2
+test "$1" = '-x'
+test "$2" = '--audio-format'
+test "$3" = 'best'
+test "$4" = '--'
+test "$5" = 'https://example.invalid/audio'
+echo 'bytes 100 100 10 0'
+echo 'processing'
+echo original >'title [id].opus'
+printf 'result "%s/title [id].opus"\n' "$PWD"
+"#,
+    );
+    let engine = YtDlpEngine::new(fixture, Some("/fake/ffmpeg".into()));
+    let req = DownloadRequest {
+        url: "https://example.invalid/audio".into(),
+        mode: DownloadMode::AudioExtract,
+        output_dir: tmp.path().join("output"),
+        proxy_url: None,
+        cookies_from_browser: None,
+        cookies_file: None,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let saved = engine
+        .download(&req, Box::new(move |p| tx.send(p.status).unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(
+        rx.into_iter().collect::<Vec<_>>(),
+        [
+            TaskStatus::Downloading,
+            TaskStatus::PostProcessing,
+            TaskStatus::Completed
+        ]
+    );
+    assert_eq!(saved.extension().and_then(|ext| ext.to_str()), Some("opus"));
+    assert_eq!(fs::read_to_string(saved).unwrap(), "original\n");
 }
 
 #[tokio::test]
