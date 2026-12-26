@@ -127,6 +127,6 @@ Siphon ships with built-in English (`en_US`) and Simplified Chinese (`zh_CN`) tr
 
 ## 6. Packaging and release pipeline
 
-The [CI workflow](.github/workflows/ci.yml) runs format, Clippy, tests and build checks alongside packaging. A single Ubuntu release binary and shared desktop assets feed dpkg-deb, rpmbuild, makepkg and a Type 2 AppImage. The AppImage uses host GTK and libadwaita and can provision media tools via signed system repositories.
+The [CI workflow](.github/workflows/ci.yml) runs format, Clippy, tests and build checks alongside packaging. A single Ubuntu release binary and shared desktop assets feed dpkg-deb, rpmbuild, makepkg and a Type 2 AppImage. The AppImage uses host GTK and libadwaita and offers first-run downloads of missing tools into the user data directory after consent, verifying pinned SHA-256 hashes before installation.
 
 Fresh containers exercise each artifact. Only matching version tags can publish the tested files after every check passes. See [build and release instructions](packaging/README.md).

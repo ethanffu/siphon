@@ -13,12 +13,14 @@ case "$1" in
             apt-get install -y --no-install-recommends ./dist/*.deb
             dpkg-query -W -f='${Depends}\n' siphon
         else
-            apt-get install -y --no-install-recommends libadwaita-1-0 adwaita-icon-theme
+            apt-get install -y --no-install-recommends libadwaita-1-0 adwaita-icon-theme \
+                python3 ca-certificates xvfb xauth xdotool
+            for tool in yt-dlp ffmpeg ffprobe; do
+                if command -v "$tool"; then exit 1; fi
+            done
             cp dist/*.AppImage /tmp/app
             chmod +x /tmp/app
             cmd=(/tmp/app --appimage-extract-and-run)
-            echo 'APT::Get::Assume-Yes "true"; APT::Install-Recommends "false";' >/etc/apt/apt.conf.d/99smoke
-            "${cmd[@]}" --install-tools
             (cd /tmp && ./app --appimage-extract >/dev/null)
             root=/tmp/squashfs-root
             test -s "$root/$id.svg"
@@ -38,6 +40,10 @@ test -s "$root/usr/share/applications/$id.desktop"
 test -s "$root/usr/share/metainfo/$id.metainfo.xml"
 test -s "$root/usr/share/icons/hicolor/scalable/apps/$id.svg"
 test -s "$root/usr/share/licenses/siphon/THIRD-PARTY"
+if [[ $1 == AppImage ]]; then
+    useradd -m tester
+    exec runuser -u tester -- xvfb-run -a dbus-run-session -- bash packaging/first-run "${cmd[@]}"
+fi
 yt-dlp --version
 ffmpeg -version
 ffprobe -version

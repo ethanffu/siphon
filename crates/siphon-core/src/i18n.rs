@@ -107,6 +107,11 @@ pub enum TextKey {
     Pending,
     Stopping,
     Retry,
+    SetupTitle,
+    SetupBody,
+    SetupInstall,
+    SetupProgress,
+    SetupFailed,
     Reveal,
     RevealError,
     QuitTitle,
@@ -203,6 +208,11 @@ impl TextKey {
             Self::Pending,
             Self::Stopping,
             Self::Retry,
+            Self::SetupTitle,
+            Self::SetupBody,
+            Self::SetupInstall,
+            Self::SetupProgress,
+            Self::SetupFailed,
             Self::Reveal,
             Self::RevealError,
             Self::QuitTitle,
@@ -304,6 +314,24 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::ZhCn, TextKey::RevealError) => "无法打开输出文件夹。",
         (Locale::En, TextKey::Reveal) => "Show in folder",
         (Locale::ZhCn, TextKey::Reveal) => "在文件夹中显示",
+        (Locale::En, TextKey::SetupTitle) => "Set up missing media tools?",
+        (Locale::ZhCn, TextKey::SetupTitle) => "安装缺少的媒体工具？",
+        (Locale::En, TextKey::SetupBody) => {
+            "Download from GitHub (up to 106 MB), verify SHA-256 and install for your account only. Cancel to continue offline. Reopen Siphon to try again."
+        }
+        (Locale::ZhCn, TextKey::SetupBody) => {
+            "从 GitHub 下载（最多 106 MB），校验 SHA-256 后仅为当前用户安装。取消后可离线使用，重新打开 Siphon 即可重试。"
+        }
+        (Locale::En, TextKey::SetupInstall) => "Download and install",
+        (Locale::ZhCn, TextKey::SetupInstall) => "下载并安装",
+        (Locale::En, TextKey::SetupProgress) => "Downloading and verifying tools…",
+        (Locale::ZhCn, TextKey::SetupProgress) => "正在下载并校验工具…",
+        (Locale::En, TextKey::SetupFailed) => {
+            "Setup failed. Check your connection, Python 3, disk space and permissions. Retry or cancel to continue offline and reopen Siphon later."
+        }
+        (Locale::ZhCn, TextKey::SetupFailed) => {
+            "安装失败。请检查网络、Python 3、磁盘空间和权限。可重试或取消以离线使用，稍后重新打开 Siphon。"
+        }
         (Locale::En, TextKey::Retry) => "Retry",
         (Locale::ZhCn, TextKey::Retry) => "重试",
         (Locale::En, TextKey::Stopping) => "Cancelling…",

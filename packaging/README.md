@@ -30,17 +30,24 @@ components with `sudo apt install libadwaita-1-0 adwaita-icon-theme`.
 
 ```sh
 chmod +x Siphon-*.AppImage
-./Siphon-*.AppImage --install-tools
 ./Siphon-*.AppImage
 ```
 
-Skip setup if yt-dlp, ffmpeg and ffprobe are already installed. The explicit
-setup command invokes sudo for the system package manager only. It needs a
-network connection and current signed repository indexes. It uses apt-get on
-Ubuntu/Debian, dnf on Fedora and pacman on Arch. Review the proposed packages
-before accepting. Normal launch never requests privileges. If FUSE is
-unavailable, insert `--appimage-extract-and-run` before any other arguments.
-Delete the AppImage to uninstall it. System tools and user preferences remain.
+If FUSE is unavailable, add `--appimage-extract-and-run`. Siphon uses existing
+tools first. When a tool is missing, choose **Download and install** in the
+English or Simplified Chinese prompt. This requires /usr/bin/python3 (3.9+
+with LZMA support), CA certificates, internet access and about 500 MB free.
+No sudo or system package changes are involved. Setup downloads up to 106 MB,
+checks pinned SHA-256 values before extraction and installs only missing tools in
+`$XDG_DATA_HOME/siphon/bin` (default `~/.local/share/siphon/bin`). The dependency
+list updates immediately. Setup never overwrites an existing file.
+
+Choose **Cancel** to work offline with available tools. If setup fails, check
+connectivity, free space and directory permissions, then choose **Retry** or
+reopen Siphon. If a pinned release disappears, update Siphon or install current
+tools yourself. No background updates run. To return to system versions, remove
+only the binaries installed by setup. Native Siphon also searches this directory
+before PATH. Deleting the AppImage leaves these files and preferences intact.
 
 ## Build and verify
 
@@ -64,8 +71,11 @@ docker run --rm -v "$PWD/dist:/test/dist:ro" -v "$PWD/packaging:/test/packaging:
 
 Tests install into fresh containers, check files and all three tool versions,
 then query the running GTK window on a private D-Bus session under headless
-Weston. The AppImage test provisions the tools and exercises the runtime's
-FUSE-free path.
+Weston for native packages. The AppImage test runs as a fresh unprivileged
+user under Xvfb with no media tools on PATH, accepts the actual first-run
+prompt in the FUSE-free runtime, checks all three resolved paths, creates a
+synthetic FLAC and probes its codec. Run `python3 -B packaging/test_setup.py`
+for offline, hash mismatch and file collision tests.
 
 ## Release process
 
@@ -91,8 +101,17 @@ linked musl, libfuse, squashfuse, zstd and zlib terms. See the
 Retain notices and review source and relinking obligations for linked libraries
 including LGPL libfuse before redistributing a runtime build.
 
-GTK, libadwaita, yt-dlp and FFmpeg come from the user's distribution and
-are not included in any payload. Their licenses remain with those packages.
-yt-dlp source is largely Unlicense, while packaged components may carry other
-terms. FFmpeg licensing depends on configuration (LGPL or GPL). Do not add
-third-party executables without reviewing their exact builds and source obligations.
+GTK and libadwaita are host libraries. Native packages depend on distro media
+tools. AppImage setup fetches upstream binaries directly to the user's computer.
+The following files are **not redistributed in Siphon**.
+
+- [yt-dlp 2026.12.12](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12)
+  supplies yt-dlp_linux. The project uses the Unlicense, and bundled dependencies
+  make the standalone executable GPL-3.0+ as described in its
+  [licensing notes](https://github.com/yt-dlp/yt-dlp/blob/2026.12.12/README.md#license).
+- [FFmpeg-Builds 2026-11-30](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45)
+  supplies FFmpeg and ffprobe from the static 9.1 Linux x86-64 GPL build
+  (GPLv3, see LICENSE.txt in the archive).
+
+When updating [setup.py](setup.py), check the release version, filename, upstream
+SHA-256 and license together. Never bypass verification to accept a changed asset.

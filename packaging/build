@@ -8,6 +8,7 @@ if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
     [[ $GITHUB_REF_NAME == "v$version" ]] || { echo "Expected v$version"; exit 1; }
 fi
 grep -Fq "<release version=\"$version\"" data/"$id".metainfo.xml
+python3 -B packaging/test_setup.py
 desktop-file-validate data/"$id".desktop
 appstreamcli validate --no-net data/"$id".metainfo.xml
 rsvg-convert data/"$id".svg >/dev/null
@@ -57,6 +58,7 @@ app=$work/AppDir
 mkdir "$app"
 cp -R "$root/usr" "$app/"
 install -m755 packaging/AppRun "$app/"
+install -Dm644 packaging/setup.py "$app/usr/lib/siphon/setup.py"
 cp data/"$id".{desktop,svg} "$app/"
 ln -s "$id.svg" "$app/.DirIcon"
 cp packaging/runtime.LICENSE "$app/usr/share/licenses/siphon/"
