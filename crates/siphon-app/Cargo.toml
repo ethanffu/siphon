@@ -16,3 +16,4 @@ path = "src/main.rs"
 siphon-core.workspace = true
 gtk4.workspace = true
 libadwaita.workspace = true
+tokio = { version = "1", features = ["rt","sync"] }

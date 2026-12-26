@@ -5,7 +5,12 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use crate::domain::{AppConfig, AudioFormat, DownloadProgress, DownloadRequest, MediaItem};
-use crate::error::{Result, SiphonError};
+use crate::error::Result;
+mod local;
+mod process;
+mod remote;
+pub use local::LocalOperation;
+pub use process::Cancellation;
 
 /// Boxed `Send` future alias used to keep engine traits dyn-compatible without proc-macro crates.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -54,21 +59,24 @@ pub trait MediaProcessor: Send + Sync {
 }
 
 /// `yt-dlp`-backed [`DownloadEngine`] handle.
-///
-/// Full subprocess probing, progress parsing, YouTube/Bilibili DASH handling,
-/// cookie authentication, and proxy forwarding will be implemented in Milestone 2.
 #[derive(Debug, Clone)]
 pub struct YtDlpEngine {
     binary_path: PathBuf,
     ffmpeg_path: Option<PathBuf>,
+    cancel: Cancellation,
 }
 
 impl YtDlpEngine {
+    pub fn with_cancellation(mut self, cancel: Cancellation) -> Self {
+        self.cancel = cancel;
+        self
+    }
     /// Creates a new `yt-dlp` engine using resolved binary paths.
     #[must_use]
     pub fn new(binary_path: PathBuf, ffmpeg_path: Option<PathBuf>) -> Self {
         Self {
             binary_path,
+            cancel: Cancellation::default(),
             ffmpeg_path,
         }
     }
@@ -86,50 +94,24 @@ impl YtDlpEngine {
     }
 }
 
-impl DownloadEngine for YtDlpEngine {
-    fn name(&self) -> &'static str {
-        "yt-dlp"
-    }
-
-    fn probe<'a>(
-        &'a self,
-        _url: &'a str,
-        _config: &'a AppConfig,
-    ) -> BoxFuture<'a, Result<MediaItem>> {
-        Box::pin(async {
-            Err(SiphonError::NotImplemented(
-                "YtDlpEngine::probe (planned for M2)",
-            ))
-        })
-    }
-
-    fn download<'a>(
-        &'a self,
-        _request: &'a DownloadRequest,
-        _on_progress: ProgressCallback,
-    ) -> BoxFuture<'a, Result<PathBuf>> {
-        Box::pin(async {
-            Err(SiphonError::NotImplemented(
-                "YtDlpEngine::download (planned for M2)",
-            ))
-        })
-    }
-}
-
 /// `ffmpeg`-backed [`MediaProcessor`] handle.
-///
-/// Full audio extraction and stream muxing subprocess logic will be implemented in Milestone 2.
 #[derive(Debug, Clone)]
 pub struct FfmpegProcessor {
     ffmpeg_path: PathBuf,
     ffprobe_path: Option<PathBuf>,
+    cancel: Cancellation,
 }
 
 impl FfmpegProcessor {
+    pub fn with_cancellation(mut self, cancel: Cancellation) -> Self {
+        self.cancel = cancel;
+        self
+    }
     /// Creates a new `ffmpeg` processor using resolved binary paths.
     #[must_use]
     pub fn new(ffmpeg_path: PathBuf, ffprobe_path: Option<PathBuf>) -> Self {
         Self {
+            cancel: Cancellation::default(),
             ffmpeg_path,
             ffprobe_path,
         }
@@ -145,38 +127,6 @@ impl FfmpegProcessor {
     #[must_use]
     pub fn ffprobe_path(&self) -> Option<&Path> {
         self.ffprobe_path.as_deref()
-    }
-}
-
-impl MediaProcessor for FfmpegProcessor {
-    fn name(&self) -> &'static str {
-        "ffmpeg"
-    }
-
-    fn extract_audio<'a>(
-        &'a self,
-        _input: &'a Path,
-        _output: &'a Path,
-        _format: AudioFormat,
-    ) -> BoxFuture<'a, Result<PathBuf>> {
-        Box::pin(async {
-            Err(SiphonError::NotImplemented(
-                "FfmpegProcessor::extract_audio (planned for M2)",
-            ))
-        })
-    }
-
-    fn mux_streams<'a>(
-        &'a self,
-        _video_input: &'a Path,
-        _audio_input: &'a Path,
-        _output: &'a Path,
-    ) -> BoxFuture<'a, Result<PathBuf>> {
-        Box::pin(async {
-            Err(SiphonError::NotImplemented(
-                "FfmpegProcessor::mux_streams (planned for M2)",
-            ))
-        })
     }
 }
 

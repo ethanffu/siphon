@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::{Locale, TextKey, tr};
 use thiserror::Error;
 
 /// Convenience result alias for Siphon core operations.
@@ -15,23 +16,26 @@ pub enum SiphonError {
     MissingDependency { tool: &'static str },
 
     /// The supplied URL is empty or syntactically unsupported.
-    #[error("invalid media URL: {url}")]
-    InvalidUrl { url: String },
+    #[error("Enter a valid HTTP or HTTPS media URL")]
+    InvalidUrl,
 
     /// A subprocess exited with a non-zero status code.
-    #[error("{tool} failed with exit code {code:?}: {stderr}")]
+    #[error("{tool} failed with exit code {code:?}: {}",tr(Locale::En, *.hint))]
     ProcessFailed {
         tool: &'static str,
         code: Option<i32>,
-        stderr: String,
+        hint: TextKey,
     },
 
     /// Parsing metadata or progress output from an external tool failed.
-    #[error("failed to parse output from {tool}: {details}")]
-    ParseError { tool: &'static str, details: String },
+    #[error("failed to parse output from {tool}: {}",tr(Locale::En, *.details))]
+    ParseError {
+        tool: &'static str,
+        details: TextKey,
+    },
 
     /// Filesystem or process I/O error.
-    #[error("I/O error at {path:?}: {source}")]
+    #[error("I/O error: {source}")]
     Io {
         path: Option<PathBuf>,
         #[source]
@@ -42,7 +46,17 @@ pub enum SiphonError {
     #[error("operation cancelled")]
     Cancelled,
 
-    /// Placeholder error returned by scaffolded M1 engine stubs until M2 implements execution.
-    #[error("not yet implemented: {0}")]
-    NotImplemented(&'static str),
+    #[error("{}",tr(Locale::En, *.0))]
+    InvalidInput(TextKey),
+    #[error("Destination already exists. Choose another name or directory.")]
+    AlreadyExists,
+}
+impl From<std::io::Error> for SiphonError {
+    fn from(source: std::io::Error) -> Self {
+        if source.kind() == std::io::ErrorKind::AlreadyExists {
+            Self::AlreadyExists
+        } else {
+            Self::Io { path: None, source }
+        }
+    }
 }

@@ -91,6 +91,47 @@ impl Locale {
 /// Compile-time-checked translation keys shared across the application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextKey {
+    Probe,
+    Best,
+    Quality,
+    Mode,
+    Video,
+    Destination,
+    Proxy,
+    Cookies,
+    Browser,
+    Off,
+    Local,
+    Input,
+    AudioInput,
+    Mux,
+    Start,
+    Cancel,
+    Working,
+    Saving,
+    Processing,
+    Saved,
+    Stopped,
+    Failed,
+    Browse,
+    Collision,
+    BadUrl,
+    OutputExtension,
+    NoMedia,
+    ProxyScheme,
+    OneCookieSource,
+    MissingCookies,
+    ChooseQuality,
+    ChooseMedia,
+    CheckInput,
+    AccessDenied,
+    Unavailable,
+    Network,
+    MissingTrack,
+    Unreadable,
+    UnexpectedPath,
+    FolderRequired,
+    CheckFiles,
     AppName,
     AppSummary,
     TabDownload,
@@ -102,7 +143,6 @@ pub enum TextKey {
     UrlEntryTitle,
     UrlEntryPlaceholder,
     DownloadActionLabel,
-    DownloadActionPlaceholderHint,
     DependenciesGroupTitle,
     DependenciesGroupDescription,
     DependencyFoundAppImage,
@@ -123,6 +163,47 @@ impl TextKey {
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[
+            Self::Probe,
+            Self::Best,
+            Self::Quality,
+            Self::Mode,
+            Self::Video,
+            Self::Destination,
+            Self::Proxy,
+            Self::Cookies,
+            Self::Browser,
+            Self::Off,
+            Self::Local,
+            Self::Input,
+            Self::AudioInput,
+            Self::Mux,
+            Self::Start,
+            Self::Cancel,
+            Self::Working,
+            Self::Saving,
+            Self::Processing,
+            Self::Saved,
+            Self::Stopped,
+            Self::Failed,
+            Self::Browse,
+            Self::Collision,
+            Self::BadUrl,
+            Self::OutputExtension,
+            Self::NoMedia,
+            Self::ProxyScheme,
+            Self::OneCookieSource,
+            Self::MissingCookies,
+            Self::ChooseQuality,
+            Self::ChooseMedia,
+            Self::CheckInput,
+            Self::AccessDenied,
+            Self::Unavailable,
+            Self::Network,
+            Self::MissingTrack,
+            Self::Unreadable,
+            Self::UnexpectedPath,
+            Self::FolderRequired,
+            Self::CheckFiles,
             Self::AppName,
             Self::AppSummary,
             Self::TabDownload,
@@ -134,7 +215,6 @@ impl TextKey {
             Self::UrlEntryTitle,
             Self::UrlEntryPlaceholder,
             Self::DownloadActionLabel,
-            Self::DownloadActionPlaceholderHint,
             Self::DependenciesGroupTitle,
             Self::DependenciesGroupDescription,
             Self::DependencyFoundAppImage,
@@ -156,6 +236,94 @@ impl TextKey {
 #[must_use]
 pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
     match (locale, key) {
+        (Locale::En, TextKey::Probe) => "Analyze",
+        (Locale::ZhCn, TextKey::Probe) => "解析",
+        (Locale::En, TextKey::Best) => "Best video with audio",
+        (Locale::ZhCn, TextKey::Best) => "最佳画质（含音频）",
+        (Locale::En, TextKey::Quality) => "Video quality",
+        (Locale::ZhCn, TextKey::Quality) => "视频画质",
+        (Locale::En, TextKey::Mode) => "Save as",
+        (Locale::ZhCn, TextKey::Mode) => "保存为",
+        (Locale::En, TextKey::Video) => "Video with audio",
+        (Locale::ZhCn, TextKey::Video) => "视频（含音频）",
+        (Locale::En, TextKey::Destination) => "Output folder",
+        (Locale::ZhCn, TextKey::Destination) => "输出文件夹",
+        (Locale::En, TextKey::Proxy) => "Proxy URL (optional)",
+        (Locale::ZhCn, TextKey::Proxy) => "代理链接（可选）",
+        (Locale::En, TextKey::Cookies) => "Cookies file (optional)",
+        (Locale::ZhCn, TextKey::Cookies) => "Cookies 文件（可选）",
+        (Locale::En, TextKey::Browser) => "Browser cookies",
+        (Locale::ZhCn, TextKey::Browser) => "浏览器 Cookies",
+        (Locale::En, TextKey::Off) => "Off",
+        (Locale::ZhCn, TextKey::Off) => "关闭",
+        (Locale::En, TextKey::Local) => "Extract audio or combine tracks",
+        (Locale::ZhCn, TextKey::Local) => "提取音频或合并音视频",
+        (Locale::En, TextKey::Input) => "Media file",
+        (Locale::ZhCn, TextKey::Input) => "媒体文件",
+        (Locale::En, TextKey::AudioInput) => "Separate audio file",
+        (Locale::ZhCn, TextKey::AudioInput) => "独立音频文件",
+        (Locale::En, TextKey::Mux) => "Combine tracks (MKV)",
+        (Locale::ZhCn, TextKey::Mux) => "合并音视频（MKV）",
+        (Locale::En, TextKey::Start) => "Start",
+        (Locale::ZhCn, TextKey::Start) => "开始",
+        (Locale::En, TextKey::Cancel) => "Cancel",
+        (Locale::ZhCn, TextKey::Cancel) => "取消",
+        (Locale::En, TextKey::Working) => "Working…",
+        (Locale::ZhCn, TextKey::Working) => "处理中…",
+        (Locale::En, TextKey::Saving) => "Downloading…",
+        (Locale::ZhCn, TextKey::Saving) => "下载中…",
+        (Locale::En, TextKey::Processing) => "Processing media…",
+        (Locale::ZhCn, TextKey::Processing) => "正在处理媒体…",
+        (Locale::En, TextKey::Saved) => "Saved",
+        (Locale::ZhCn, TextKey::Saved) => "已保存",
+        (Locale::En, TextKey::Stopped) => "Cancelled",
+        (Locale::ZhCn, TextKey::Stopped) => "已取消",
+        (Locale::En, TextKey::Failed) => "Failed",
+        (Locale::ZhCn, TextKey::Failed) => "操作失败",
+        (Locale::En, TextKey::Browse) => "Browse",
+        (Locale::ZhCn, TextKey::Browse) => "浏览",
+        (Locale::En, TextKey::Collision) => "File already exists. Choose another output folder.",
+        (Locale::ZhCn, TextKey::Collision) => "文件已存在，请选择其他输出文件夹。",
+        (Locale::En, TextKey::BadUrl) => "Enter an HTTP or HTTPS media URL.",
+        (Locale::ZhCn, TextKey::BadUrl) => "请输入 HTTP 或 HTTPS 媒体链接。",
+        (Locale::En, TextKey::OutputExtension) => "Choose a matching output extension.",
+        (Locale::ZhCn, TextKey::OutputExtension) => "请选择匹配的输出扩展名。",
+        (Locale::En, TextKey::NoMedia) => "No media was produced.",
+        (Locale::ZhCn, TextKey::NoMedia) => "未生成媒体文件。",
+        (Locale::En, TextKey::ProxyScheme) => "Use an HTTP, HTTPS or SOCKS5 proxy.",
+        (Locale::ZhCn, TextKey::ProxyScheme) => "请使用 HTTP、HTTPS 或 SOCKS5 代理。",
+        (Locale::En, TextKey::OneCookieSource) => {
+            "Choose one supported browser or one cookie file."
+        }
+        (Locale::ZhCn, TextKey::OneCookieSource) => {
+            "请选择受支持的浏览器或一个 Cookies 文件，不能同时使用。"
+        }
+        (Locale::En, TextKey::MissingCookies) => "Cookie file not found.",
+        (Locale::ZhCn, TextKey::MissingCookies) => "找不到 Cookies 文件。",
+        (Locale::En, TextKey::ChooseQuality) => "Choose a video format from the analyzed list.",
+        (Locale::ZhCn, TextKey::ChooseQuality) => "请从解析结果中选择视频格式。",
+        (Locale::En, TextKey::ChooseMedia) => "Choose a media file.",
+        (Locale::ZhCn, TextKey::ChooseMedia) => "请选择媒体文件。",
+        (Locale::En, TextKey::CheckInput) => "Check the URL or media streams and installed codecs.",
+        (Locale::ZhCn, TextKey::CheckInput) => "请检查链接、媒体轨道和已安装的编解码器。",
+        (Locale::En, TextKey::AccessDenied) => "Access denied. Check cookies and site permissions.",
+        (Locale::ZhCn, TextKey::AccessDenied) => "访问被拒绝。请检查 Cookies 和网站权限。",
+        (Locale::En, TextKey::Unavailable) => {
+            "Format unavailable. Analyze again or choose best quality."
+        }
+        (Locale::ZhCn, TextKey::Unavailable) => "该格式不可用。请重新解析或选择最佳画质。",
+        (Locale::En, TextKey::Network) => "Check the network and proxy settings.",
+        (Locale::ZhCn, TextKey::Network) => "请检查网络和代理设置。",
+        (Locale::En, TextKey::MissingTrack) => "Required audio or video track missing.",
+        (Locale::ZhCn, TextKey::MissingTrack) => "缺少所需的音频或视频轨道。",
+        (Locale::En, TextKey::Unreadable) => "Expected a single media item with an ID and title.",
+        (Locale::ZhCn, TextKey::Unreadable) => "无法解析单个媒体的 ID 和标题。",
+        (Locale::En, TextKey::UnexpectedPath) => "Missing or unexpected final media path.",
+        (Locale::ZhCn, TextKey::UnexpectedPath) => "最终媒体路径缺失或异常。",
+        (Locale::En, TextKey::FolderRequired) => "Choose an output folder.",
+        (Locale::ZhCn, TextKey::FolderRequired) => "请选择输出文件夹。",
+        (Locale::En, TextKey::CheckFiles) => "Check file paths, disk space and permissions.",
+        (Locale::ZhCn, TextKey::CheckFiles) => "请检查文件路径、磁盘空间和权限。",
         (Locale::En, TextKey::AppName) | (Locale::ZhCn, TextKey::AppName) => "Siphon",
 
         (Locale::En, TextKey::AppSummary) => "Linux-native video downloader and audio extractor",
@@ -164,8 +332,8 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::En, TextKey::TabDownload) => "Download",
         (Locale::ZhCn, TextKey::TabDownload) => "视频下载",
 
-        (Locale::En, TextKey::TabAudioExtract) => "Audio Extract",
-        (Locale::ZhCn, TextKey::TabAudioExtract) => "音频提取",
+        (Locale::En, TextKey::TabAudioExtract) => "Local Media",
+        (Locale::ZhCn, TextKey::TabAudioExtract) => "本地媒体",
 
         (Locale::En, TextKey::TabQueue) => "Queue",
         (Locale::ZhCn, TextKey::TabQueue) => "任务队列",
@@ -173,7 +341,7 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::En, TextKey::MenuAbout) => "About Siphon",
         (Locale::ZhCn, TextKey::MenuAbout) => "关于 Siphon",
 
-        (Locale::En, TextKey::DownloadTitle) => "Download Video & Media",
+        (Locale::En, TextKey::DownloadTitle) => "Download Media",
         (Locale::ZhCn, TextKey::DownloadTitle) => "下载视频与媒体",
 
         (Locale::En, TextKey::DownloadDescription) => {
@@ -189,15 +357,8 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::En, TextKey::UrlEntryPlaceholder) => "https://www.youtube.com/watch?v=...",
         (Locale::ZhCn, TextKey::UrlEntryPlaceholder) => "https://www.bilibili.com/video/BV...",
 
-        (Locale::En, TextKey::DownloadActionLabel) => "Analyze & Download",
-        (Locale::ZhCn, TextKey::DownloadActionLabel) => "解析并下载",
-
-        (Locale::En, TextKey::DownloadActionPlaceholderHint) => {
-            "Download engine execution arrives in Milestone 2."
-        }
-        (Locale::ZhCn, TextKey::DownloadActionPlaceholderHint) => {
-            "下载引擎执行功能将在里程碑 2 中接入。"
-        }
+        (Locale::En, TextKey::DownloadActionLabel) => "Download",
+        (Locale::ZhCn, TextKey::DownloadActionLabel) => "下载",
 
         (Locale::En, TextKey::DependenciesGroupTitle) => "Runtime Tools",
         (Locale::ZhCn, TextKey::DependenciesGroupTitle) => "运行时工具",
@@ -238,10 +399,10 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::ZhCn, TextKey::QueueTitle) => "下载队列",
 
         (Locale::En, TextKey::QueueEmptyDescription) => {
-            "No active or completed tasks yet. Added downloads will appear here with live progress."
+            "Queue controls are planned for M3. Follow progress in the tab where you started."
         }
         (Locale::ZhCn, TextKey::QueueEmptyDescription) => {
-            "当前没有进行中或已完成的任务，添加下载后将在此显示实时进度。"
+            "任务队列将在 M3 中提供。请在启动任务的选项卡中查看进度。"
         }
 
         (Locale::En, TextKey::AboutComments) => {

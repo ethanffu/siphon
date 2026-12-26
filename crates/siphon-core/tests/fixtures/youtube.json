@@ -1,0 +1,9 @@
+{
+  "id": "example", "title": "Sample", "channel": "Artist", "duration": 42.8,
+  "formats": [
+    {"format_id":"sb0","ext":"mhtml","vcodec":"images"},
+    {"format_id":"251","ext":"webm","vcodec":"none","acodec":"opus"},
+    {"format_id":"137","ext":"mp4","height":1080,"fps":60,"vcodec":"avc1","acodec":"none","filesize_approx":1234},
+    {"format_id":"18","ext":"mp4","resolution":"640x360","vcodec":"avc1","acodec":"mp4a"}
+  ]
+}
