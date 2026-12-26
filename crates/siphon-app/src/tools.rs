@@ -1,399 +1,669 @@
-//! Each local form has an independent analysis and a queueable snapshot.
+//! Local audio extraction with automatic stream analysis and a compact card layout.
 use crate::{
-    flow::{self, AUDIO, Job, Outcome, choice, entry},
+    flow::{self, AUDIO, Job, Outcome},
+    formats::{codec_label, container_label},
     language::{Feedback, Message, duration},
     session::Session,
 };
-use gtk4::{self as gtk, glib};
+use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
 use siphon_core::{
-    AppConfig, TextKey as K,
+    AppConfig, TextKey as K, Translator,
     engine::{Cancellation, MediaInfo, Track},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
 };
 
-fn source(
-    group: &adw::PreferencesGroup,
-    lang: &crate::language::Language,
-    key: K,
-) -> (adw::EntryRow, gtk::Label) {
-    let row = adw::PreferencesRow::new();
-    lang.text(&row, "title", key);
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    line.set_margin_start(14);
-    line.set_margin_end(14);
-    line.set_margin_top(10);
-    line.set_margin_bottom(10);
-    let info = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    info.set_hexpand(true);
-    let title = gtk::Label::builder().xalign(0.).build();
-    lang.text(&title, "label", key);
-    info.append(&title);
-    let filename = gtk::Label::builder()
-        .xalign(0.)
-        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-        .visible(false)
-        .build();
-    info.append(&filename);
-    let detail = gtk::Label::builder()
-        .xalign(0.)
-        .css_classes(["caption", "dim-label"])
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .build();
-    detail
-        .bind_property("label", &detail, "visible")
-        .transform_to(|_, text: String| Some(!text.is_empty()))
-        .sync_create()
-        .build();
-    info.append(&detail);
-    line.append(&info);
-    row.set_child(Some(&line));
-    group.add(&row);
-    let path = entry(group, lang, key);
-    path.set_visible(false);
-    let edit = gtk::ToggleButton::builder()
-        .icon_name("document-edit-symbolic")
-        .css_classes(["flat"])
-        .valign(gtk::Align::Center)
-        .build();
-    lang.text(&edit, "tooltip-text", K::EditPath);
-    line.append(&edit);
-    line.append(&flow::browse(&path, lang, key));
-    let weak = path.downgrade();
-    edit.connect_toggled(move |b| {
-        if let Some(path) = weak.upgrade() {
-            path.set_visible(b.is_active());
-            if b.is_active() {
-                path.grab_focus();
-            }
-        }
-    });
-    let weak = edit.downgrade();
-    path.connect_entry_activated(move |_| {
-        if let Some(b) = weak.upgrade() {
-            b.set_active(false);
-            b.grab_focus();
-        }
-    });
-    row.connect_activate(move |_| edit.emit_clicked());
-    path.connect_changed(move |path| {
-        let text = path.text();
-        let name = Path::new(text.as_str())
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&text);
-        filename.set_text(name);
-        filename.set_visible(!text.is_empty());
-        filename.set_tooltip_text(Some(&text));
-        if text.is_empty() {
-            title.set_css_classes(&[])
-        } else {
-            title.set_css_classes(&["caption", "dim-label"])
-        }
-    });
-    (path, detail)
+const DROP_CSS: &str = "
+.siphon-drop {
+  border: 2px dashed alpha(@window_fg_color, 0.28);
+  border-radius: 12px;
+  background-color: alpha(@window_fg_color, 0.03);
+}
+.siphon-drop.drop-hover {
+  border-color: @accent_bg_color;
+  background-color: alpha(@accent_bg_color, 0.10);
+}
+.siphon-summary {
+  padding: 12px;
+}
+.siphon-summary.drop-hover {
+  box-shadow: 0 0 0 2px alpha(@accent_bg_color, 0.55);
+}
+.siphon-meta {
+  color: @window_fg_color;
+}
+";
+
+fn install_css() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_bytes(&glib::Bytes::from_static(DROP_CSS.as_bytes()));
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
 }
 
-fn track_text(index: usize, t: &Track, tr: siphon_core::Translator) -> String {
-    let mut parts = vec![(index + 1).to_string(), t.codec.to_uppercase()];
-    if !t.language.is_empty() && t.language != "und" {
-        parts.push(t.language.to_uppercase());
+enum State {
+    Empty,
+    Loading,
+    Ready { path: PathBuf, media: MediaInfo },
+    Failed { path: PathBuf },
+}
+
+struct Ui {
+    session: Rc<Session>,
+    empty: gtk::Box,
+    summary: gtk::Box,
+    leading: gtk::Stack,
+    spinner: gtk::Spinner,
+    name: gtk::Label,
+    meta: gtk::Label,
+    error_box: gtk::Box,
+    error: Feedback,
+    retry: gtk::Button,
+    error_change: gtk::Button,
+    change: gtk::Button,
+    choose: gtk::Button,
+    settings: adw::PreferencesGroup,
+    format: adw::ComboRow,
+    track: adw::ComboRow,
+    name_row: gtk::Entry,
+    folder_row: gtk::Entry,
+    invalid: Feedback,
+    add: gtk::Button,
+    state: RefCell<State>,
+    generation: Cell<u64>,
+    running: RefCell<Option<Cancellation>>,
+}
+
+fn track_text(index: usize, track: &Track, tr: Translator) -> String {
+    let mut parts = vec![(index + 1).to_string(), codec_label(&track.codec)];
+    if !track.language.is_empty() && track.language != "und" {
+        parts.push(track.language.to_uppercase());
     }
-    match t.channels {
-        0 => {}
-        1 => parts.push(tr.get(K::Mono).into()),
-        2 => parts.push(tr.get(K::Stereo).into()),
-        n => parts.push(format!("{n} {}", tr.get(K::Channels))),
-    }
+    parts.push(channels_text(track.channels, tr));
     parts.join(" · ")
 }
 
-fn time(d: Option<f64>) -> String {
-    duration(d.map(|d| d.round() as u64))
-}
-
-fn set_tracks(row: &adw::ComboRow, media: &MediaInfo, tr: siphon_core::Translator, selected: u32) {
-    let model = gtk::StringList::new(&[]);
-    for (i, t) in media.audio.iter().enumerate() {
-        model.append(&track_text(i, t, tr));
+fn channels_text(channels: u64, tr: Translator) -> String {
+    match channels {
+        0 => "—".into(),
+        1 => tr.get(K::Mono).into(),
+        2 => tr.get(K::Stereo).into(),
+        n => format!("{n} {}", tr.get(K::Channels)),
     }
-    row.set_model(Some(&model));
-    row.set_selected(selected);
 }
 
-pub fn populate(page: &adw::PreferencesPage, session: Rc<Session>, defaults: &AppConfig) {
-    for merge in [false, true] {
-        let group = adw::PreferencesGroup::new();
-        let lang = &session.lang;
-        lang.text(
-            &group,
-            "title",
-            if merge { K::Mux } else { K::AudioExtractTitle },
-        );
-        if merge {
-            lang.text(&group, "description", K::Local)
+fn time(media: &MediaInfo) -> String {
+    duration(media.duration.map(|d| d.round() as u64))
+}
+
+impl Ui {
+    fn meta_text(&self, tr: Translator) -> String {
+        match &*self.state.borrow() {
+            State::Empty => String::new(),
+            State::Loading => tr.get(K::Analyzing).into(),
+            State::Failed { .. } => tr.get(K::Failed).into(),
+            State::Ready { path, media } => {
+                let container = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map_or_else(|| "—".into(), container_label);
+                let selected = self.track.selected() as usize;
+                let (codec, channels) = media
+                    .audio
+                    .get(selected)
+                    .or_else(|| media.audio.first())
+                    .map_or_else(
+                        || ("—".into(), "—".into()),
+                        |track| (codec_label(&track.codec), channels_text(track.channels, tr)),
+                    );
+                format!("{container} · {} · {codec} · {channels}", time(media))
+            }
         }
-        page.add(&group);
-        let inputs = adw::PreferencesGroup::new();
-        lang.text(&inputs, "title", K::Inputs);
-        group.add(&inputs);
-        let (input, first) = source(&inputs, lang, if merge { K::VideoInput } else { K::Input });
-        let (audio, second) = merge.then(|| source(&inputs, lang, K::AudioInput)).unzip();
-        let output_group = adw::PreferencesGroup::new();
-        output_group.set_margin_top(14);
-        lang.text(&output_group, "title", K::Output);
-        group.add(&output_group);
-        let format = if merge {
-            choice(&output_group, lang, K::Container, &["MKV", "MP4"], &[])
+    }
+    fn render_meta(&self) {
+        let tr = self.session.lang.current();
+        self.meta.set_text(&self.meta_text(tr));
+    }
+    fn refresh_tracks(&self, tr: Translator) {
+        let state = self.state.borrow();
+        let State::Ready { media, .. } = &*state else {
+            return;
+        };
+        let model = gtk::StringList::new(&[]);
+        for (index, track) in media.audio.iter().enumerate() {
+            model.append(&track_text(index, track, tr));
+        }
+        let current = self.track.selected();
+        let selected = if current < media.audio.len() as u32 {
+            current
         } else {
-            let row = choice(
-                &output_group,
-                lang,
-                K::Format,
-                &AUDIO.map(|f| f.label()),
-                &[],
-            );
-            row.set_selected(flow::audio_index(defaults));
-            row
+            0
         };
-        let name = entry(&output_group, lang, K::Filename);
-        let folder = flow::destination(&output_group, lang, &defaults.output_dir);
-        let track = choice(&output_group, lang, K::Track, &[], &[]);
-        track.set_visible(false);
-        let streams = Rc::new(RefCell::new(None::<MediaInfo>));
-        let data = streams.clone();
-        let detail = first.clone();
-        track.connect_selected_notify(move |row| {
-            if let Some(media) = data.borrow().as_ref()
-                && let Some(t) = media.audio.get(row.selected() as usize)
-            {
-                detail.set_text(&format!(
-                    "{} · {}",
-                    t.codec.to_uppercase(),
-                    time(media.duration)
-                ));
-            }
-        });
-        let data = streams.clone();
-        lang.bind(&track, move |row, tr| {
-            if row.is_visible()
-                && let Some(media) = data.borrow().as_ref()
-            {
-                set_tracks(row, media, tr, row.selected());
-            }
-        });
-        name.connect_changed(|row| row.set_tooltip_text(Some(&row.text())));
-        let label = gtk::Label::builder()
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .xalign(0.)
-            .selectable(true)
-            .visible(false)
-            .build();
-        label.set_margin_top(8);
-        group.add(&label);
-        let feedback = Feedback::new(lang, label, Message::Literal(String::new()));
-        let warning = gtk::Label::builder()
-            .wrap(true)
-            .xalign(0.)
-            .visible(false)
-            .css_classes(["warning"])
-            .build();
-        lang.text(&warning, "label", K::Mismatch);
-        warning.set_margin_top(8);
-        inputs.add(&warning);
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        actions.set_margin_top(12);
-        group.add(&actions);
-        let analyze = gtk::Button::new();
-        let caption = Feedback::new(lang, gtk::Label::new(None), Message::Key(K::Probe));
-        analyze.set_child(Some(&caption.label));
-        actions.append(&analyze);
-        let cancel = gtk::Button::builder()
-            .icon_name("process-stop-symbolic")
-            .visible(false)
-            .build();
-        lang.text(&cancel, "tooltip-text", K::Cancel);
-        actions.append(&cancel);
-        let add = gtk::Button::builder()
-            .hexpand(true)
-            .sensitive(false)
-            .css_classes(["suggested-action"])
-            .build();
-        lang.text(&add, "label", K::Add);
-        actions.append(&add);
-        let running = Rc::new(RefCell::new(None::<Cancellation>));
-        let stop = {
-            let running = running.clone();
-            move || {
-                if let Some(token) = running.borrow().as_ref() {
-                    token.cancel()
-                }
-            }
-        };
-        let abort = stop.clone();
-        cancel.connect_clicked(move |_| abort());
-        let abort = stop.clone();
-        group.connect_unrealize(move |_| abort());
-        for row in std::iter::once(&input).chain(audio.iter()) {
-            let (add, track, warning, label, abort) = (
-                add.clone(),
-                track.clone(),
-                warning.clone(),
-                feedback.label.clone(),
-                stop.clone(),
-            );
-            let first = first.clone();
-            let second = second.clone();
-            row.connect_changed(move |_| {
-                first.set_text("");
-                if let Some(second) = &second {
-                    second.set_text("");
-                }
-                abort();
-                add.set_sensitive(false);
-                track.set_visible(false);
-                warning.set_visible(false);
-                label.set_visible(false)
-            });
+        self.track.set_model(Some(&model));
+        self.track.set_selected(selected);
+    }
+    fn start_inspect(self: &Rc<Self>, path: PathBuf, reset_name: bool) {
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        if let Some(token) = self.running.borrow_mut().take() {
+            token.cancel();
         }
-        let output = name.clone();
-        input.connect_changed(move |row| {
-            let path = PathBuf::from(row.text().as_str());
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            output.set_text(&format!("{stem}{}", if merge { "-mux" } else { "" }));
-        });
-        let paths = move || {
-            (
-                PathBuf::from(input.text().as_str()),
-                audio.as_ref().map(|a| PathBuf::from(a.text().as_str())),
-            )
-        };
-        let inspect = paths.clone();
-        let (button, tracks, result) = (add.clone(), track.clone(), feedback.clone());
-        let compatible = Rc::new(std::cell::Cell::new(true));
-        let mp4 = compatible.clone();
-        let owner = session.clone();
-        analyze.connect_clicked(move |analyze| {
-            let first = first.clone();
-            let second_detail = second.clone();
-            let streams = streams.clone();
-            first.set_text("");
-            if let Some(second) = &second_detail {
-                second.set_text("");
-            }
-            let mp4 = mp4.clone();
-            let (input, audio) = inspect();
-            let token = Cancellation::default();
-            running.replace(Some(token.clone()));
-            let (running, button, tracks, result, caption, warning, cancel, analyze, owner) = (
-                running.clone(),
-                button.clone(),
-                tracks.clone(),
-                result.clone(),
-                caption.clone(),
-                warning.clone(),
-                cancel.clone(),
-                analyze.clone(),
-                owner.clone(),
-            );
-            button.set_sensitive(false);
-            analyze.set_sensitive(false);
-            cancel.set_visible(true);
-            tracks.set_visible(false);
-            result.label.set_visible(false);
-            warning.set_visible(false);
-            caption.set(owner.lang.current(), Message::Key(K::Analyzing));
-            glib::spawn_future_local(async move {
-                let outcome = flow::run(Job::Inspect(input, audio), token.clone(), |_| {}).await;
-                running.take();
-                let tr = owner.lang.current();
-                analyze.set_sensitive(true);
-                cancel.set_visible(false);
-
-                match token.check().and(outcome) {
-                    Ok(Outcome::Inspected(media, second)) => {
-                        caption.set(tr, Message::Key(K::Probe));
-                        result.label.remove_css_class("error");
-
-                        if let Some(second) = second {
-                            mp4.set(media.check_merge(&second, true).is_ok());
-                            warning.set_visible(media.mismatch(&second));
-                            first.set_text(&format!(
-                                "{} · {}",
-                                media.video.unwrap().to_uppercase(),
-                                time(media.duration)
-                            ));
-                            second_detail.unwrap().set_text(&format!(
-                                "{} · {}",
-                                second.audio[0].codec.to_uppercase(),
-                                time(second.duration)
-                            ));
-                        } else {
-                            streams.replace(Some(media));
-                            set_tracks(&tracks, streams.borrow().as_ref().unwrap(), tr, 0);
-                            tracks.notify("selected");
-                            tracks.set_visible(true);
-                        }
-                        button.set_sensitive(true);
-                    }
-                    Err(e) => {
-                        caption.set(tr, Message::Key(K::Retry));
-                        result.label.set_visible(true);
-                        result.label.add_css_class("error");
-                        result.set(tr, Message::Error(e));
-                    }
-                    _ => unreachable!(),
-                }
-            });
-        });
-        let owner = session.clone();
-        add.connect_clicked(move |b| {
-            if !b.is_sensitive() {
+        if reset_name {
+            let stem = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.name_row.set_text(&stem);
+        }
+        let filename = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        self.name.set_text(&filename);
+        self.name.set_tooltip_text(Some(&path.to_string_lossy()));
+        self.empty.set_visible(false);
+        self.summary.set_visible(true);
+        self.error_box.set_visible(false);
+        self.settings.set_visible(false);
+        self.add.set_visible(false);
+        self.add.set_sensitive(false);
+        self.track.set_visible(false);
+        self.track.set_selected(0);
+        self.invalid.label.set_visible(false);
+        self.spinner.set_spinning(true);
+        self.leading.set_visible_child_name("spinner");
+        self.state.replace(State::Loading);
+        self.render_meta();
+        let token = Cancellation::default();
+        self.running.replace(Some(token.clone()));
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            let result = flow::run(Job::Inspect(path.clone()), token.clone(), |_| {}).await;
+            if ui.generation.get() != generation {
                 return;
             }
-            let (input, audio) = paths();
-            let index = format.selected() as usize;
-            let format = AUDIO[index];
-            let ext = if merge {
-                ["mkv", "mp4"][index]
-            } else {
-                format.extension()
-            };
-            let stem = name.text();
-            let folder = flow::output_dir(&folder);
-            let problem = if merge && index == 1 && !compatible.get() {
-                Some(K::BadMp4)
-            } else if !folder.is_absolute() {
-                Some(K::InvalidFolder)
-            } else if stem.trim().is_empty()
-                || Path::new(stem.as_str()).file_name() != Some(stem.as_str().as_ref())
-            {
-                Some(K::InvalidName)
-            } else {
-                None
-            };
-            if let Some(k) = problem {
-                feedback.label.add_css_class("error");
-                feedback.label.set_visible(true);
-                feedback.set(owner.lang.current(), Message::Key(k));
-                return;
+            ui.running.replace(None);
+            match token.check().and(result) {
+                Ok(Outcome::Inspected(media)) => ui.ready(path, media),
+                Ok(_) => unreachable!(),
+                Err(siphon_core::SiphonError::Cancelled) => {}
+                Err(error) => ui.failed(path, error),
             }
-            if feedback.label.has_css_class("error") {
-                feedback.label.set_visible(false);
-            }
-            owner.submit(Job::Local {
-                input,
-                audio,
-                output: folder.join(format!("{stem}.{ext}")),
-                track: track.selected() as usize,
-                format,
-            });
         });
     }
+    fn select_file(self: &Rc<Self>, path: PathBuf) {
+        self.start_inspect(path, true);
+    }
+    fn ready(self: &Rc<Self>, path: PathBuf, media: MediaInfo) {
+        self.spinner.set_spinning(false);
+        self.leading.set_visible_child_name("icon");
+        let multiple = media.audio.len() > 1;
+        self.state.replace(State::Ready { path, media });
+        self.refresh_tracks(self.session.lang.current());
+        self.track.set_visible(multiple);
+        self.render_meta();
+        self.error_box.set_visible(false);
+        self.invalid.label.set_visible(false);
+        self.settings.set_visible(true);
+        self.add.set_visible(true);
+        self.add.set_sensitive(true);
+    }
+    fn failed(self: &Rc<Self>, path: PathBuf, error: siphon_core::SiphonError) {
+        self.spinner.set_spinning(false);
+        self.leading.set_visible_child_name("icon");
+        self.state.replace(State::Failed { path });
+        self.render_meta();
+        let tr = self.session.lang.current();
+        self.error.set(tr, Message::Error(error));
+        self.error_box.set_visible(true);
+        self.settings.set_visible(false);
+        self.add.set_visible(false);
+        self.add.set_sensitive(false);
+        self.track.set_visible(false);
+        self.invalid.label.set_visible(false);
+    }
+    fn add_to_queue(self: &Rc<Self>) {
+        let path = match &*self.state.borrow() {
+            State::Ready { path, .. } => path.clone(),
+            _ => return,
+        };
+        let tr = self.session.lang.current();
+        let format = AUDIO
+            .get(self.format.selected() as usize)
+            .copied()
+            .unwrap_or_default();
+        let stem = self.name_row.text();
+        let folder = flow::expand_home(Path::new(self.folder_row.text().as_str()));
+        let problem = if !folder.is_absolute() {
+            Some(K::InvalidFolder)
+        } else if stem.trim().is_empty()
+            || Path::new(stem.as_str()).file_name() != Some(stem.as_str().as_ref())
+        {
+            Some(K::InvalidName)
+        } else {
+            None
+        };
+        if let Some(key) = problem {
+            self.invalid.label.set_visible(true);
+            self.invalid.set(tr, Message::Key(key));
+            return;
+        }
+        self.invalid.label.set_visible(false);
+        self.session.submit(Job::Local {
+            input: path,
+            output: folder.join(format!("{stem}.{}", format.extension())),
+            track: self.track.selected() as usize,
+            format,
+        });
+    }
+}
+
+fn field_label(lang: &crate::language::Language, key: K) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .xalign(0.)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    lang.text(&label, "label", key);
+    label
+}
+
+fn name_row(
+    group: &adw::PreferencesGroup,
+    lang: &crate::language::Language,
+) -> (adw::PreferencesRow, gtk::Entry) {
+    let row = adw::PreferencesRow::new();
+    lang.text(&row, "title", K::Filename);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    body.set_margin_start(14);
+    body.set_margin_end(14);
+    body.set_margin_top(10);
+    body.set_margin_bottom(10);
+    let title = field_label(lang, K::Filename);
+    let entry = gtk::Entry::builder().has_frame(false).hexpand(true).build();
+    entry.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
+    entry.connect_changed(|entry| entry.set_tooltip_text(Some(&entry.text())));
+    body.append(&title);
+    body.append(&entry);
+    row.set_child(Some(&body));
+    group.add(&row);
+    (row, entry)
+}
+
+fn folder_row(
+    group: &adw::PreferencesGroup,
+    lang: &crate::language::Language,
+    path: &Path,
+) -> (adw::PreferencesRow, gtk::Entry) {
+    let row = adw::PreferencesRow::new();
+    lang.text(&row, "title", K::Destination);
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    line.set_margin_start(14);
+    line.set_margin_end(10);
+    line.set_margin_top(8);
+    line.set_margin_bottom(8);
+    let title = field_label(lang, K::Destination);
+    title.set_valign(gtk::Align::Center);
+    let entry = gtk::Entry::builder()
+        .has_frame(false)
+        .hexpand(true)
+        .xalign(1.0)
+        .valign(gtk::Align::Center)
+        .build();
+    entry.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
+    entry.connect_changed(|entry| {
+        let path = flow::expand_home(Path::new(entry.text().as_str()));
+        entry.set_tooltip_text(Some(&path.to_string_lossy()));
+    });
+    entry.set_text(&flow::abbreviate_home(path).to_string_lossy());
+    let focus = gtk::EventControllerFocus::new();
+    let weak = entry.downgrade();
+    focus.connect_leave(move |_| {
+        if let Some(entry) = weak.upgrade() {
+            let path = flow::expand_home(Path::new(entry.text().as_str()));
+            if path.is_absolute() {
+                entry.set_text(&flow::abbreviate_home(&path).to_string_lossy());
+            }
+        }
+    });
+    entry.add_controller(focus);
+    let browse = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    lang.text(&browse, "tooltip-text", K::Browse);
+    let weak = entry.downgrade();
+    browse.connect_clicked(move |button| {
+        let Some(entry) = weak.upgrade() else {
+            return;
+        };
+        let parent = button.root().and_downcast::<gtk::Window>();
+        let dialog = gtk::FileDialog::new();
+        let current = flow::expand_home(Path::new(entry.text().as_str()));
+        if current.is_absolute() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(current)));
+        }
+        let weak = entry.downgrade();
+        dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |result| {
+            if let Some(entry) = weak.upgrade()
+                && let Some(path) = result.ok().and_then(|file| file.path())
+            {
+                entry.set_text(&flow::abbreviate_home(&path).to_string_lossy());
+            }
+        });
+    });
+    line.append(&title);
+    line.append(&entry);
+    line.append(&browse);
+    row.set_child(Some(&line));
+    group.add(&row);
+    (row, entry)
+}
+
+fn pick_file(ui: &Rc<Ui>, anchor: &impl IsA<gtk::Widget>) {
+    let parent = anchor.root().and_downcast::<gtk::Window>();
+    let dialog = gtk::FileDialog::new();
+    let ui = ui.clone();
+    dialog.open(parent.as_ref(), gio::Cancellable::NONE, move |result| {
+        if let Ok(file) = result
+            && let Some(path) = file.path()
+        {
+            ui.select_file(path);
+        }
+    });
+}
+
+fn attach_drop(widget: &impl IsA<gtk::Widget>, ui: &Rc<Ui>) {
+    let set_hover = |ui: &Ui, hover: bool| {
+        for card in [&ui.empty, &ui.summary] {
+            if hover {
+                card.add_css_class("drop-hover");
+            } else {
+                card.remove_css_class("drop-hover");
+            }
+        }
+    };
+    let file_target = gtk::DropTarget::builder()
+        .actions(gdk::DragAction::COPY)
+        .formats(&gdk::ContentFormats::for_type(gio::File::static_type()))
+        .name("siphon-drop-file")
+        .build();
+    let list_target = gtk::DropTarget::builder()
+        .actions(gdk::DragAction::COPY)
+        .formats(&gdk::ContentFormats::for_type(gdk::FileList::static_type()))
+        .name("siphon-drop-list")
+        .build();
+    for target in [file_target, list_target] {
+        let weak = Rc::downgrade(ui);
+        target.connect_enter(move |_, _, _| {
+            if let Some(ui) = weak.upgrade() {
+                set_hover(&ui, true);
+            }
+            gdk::DragAction::COPY
+        });
+        let weak = Rc::downgrade(ui);
+        target.connect_leave(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                set_hover(&ui, false);
+            }
+        });
+        let weak = Rc::downgrade(ui);
+        let is_list = target.name().as_deref() == Some("siphon-drop-list");
+        target.connect_drop(move |_, value, _, _| {
+            let Some(ui) = weak.upgrade() else {
+                return false;
+            };
+            set_hover(&ui, false);
+            let path = if is_list {
+                value
+                    .get::<gdk::FileList>()
+                    .ok()
+                    .and_then(|list| list.files().into_iter().find_map(|file| file.path()))
+            } else {
+                value.get::<gio::File>().ok().and_then(|file| file.path())
+            };
+            if let Some(path) = path {
+                ui.select_file(path);
+                true
+            } else {
+                false
+            }
+        });
+        widget.add_controller(target);
+    }
+}
+
+pub fn populate(page: &gtk::Box, session: Rc<Session>, defaults: &AppConfig) {
+    install_css();
+    let lang = &session.lang;
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_bottom(24);
+
+    let drop_icon = gtk::Image::builder()
+        .icon_name("video-x-generic-symbolic")
+        .pixel_size(48)
+        .build();
+    let drop_label = gtk::Label::builder().css_classes(["title-4"]).build();
+    lang.text(&drop_label, "label", K::DropHere);
+    let or_label = gtk::Label::builder().css_classes(["dim-label"]).build();
+    lang.text(&or_label, "label", K::Or);
+    let choose = gtk::Button::new();
+    lang.text(&choose, "label", K::ChooseFile);
+    let drop_content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    drop_content.set_halign(gtk::Align::Center);
+    drop_content.set_valign(gtk::Align::Center);
+    drop_content.append(&drop_icon);
+    drop_content.append(&drop_label);
+    drop_content.append(&or_label);
+    drop_content.append(&choose);
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    empty.add_css_class("siphon-drop");
+    empty.set_hexpand(true);
+    empty.set_valign(gtk::Align::Start);
+    let empty_margin = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    empty_margin.set_margin_top(28);
+    empty_margin.set_margin_bottom(28);
+    empty_margin.set_margin_start(16);
+    empty_margin.set_margin_end(16);
+    empty_margin.append(&drop_content);
+    empty.append(&empty_margin);
+
+    let leading = gtk::Stack::builder()
+        .transition_type(gtk::StackTransitionType::Crossfade)
+        .transition_duration(150)
+        .vhomogeneous(false)
+        .hhomogeneous(false)
+        .valign(gtk::Align::Center)
+        .build();
+    let summary_icon = gtk::Image::builder()
+        .icon_name("video-x-generic-symbolic")
+        .pixel_size(32)
+        .build();
+    leading.add_named(&summary_icon, Some("icon"));
+    let spinner = gtk::Spinner::new();
+    spinner.set_size_request(32, 32);
+    spinner.set_halign(gtk::Align::Center);
+    spinner.set_valign(gtk::Align::Center);
+    leading.add_named(&spinner, Some("spinner"));
+    let name = gtk::Label::builder()
+        .xalign(0.)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .css_classes(["heading"])
+        .build();
+    let meta = gtk::Label::builder()
+        .xalign(0.)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .css_classes(["caption", "siphon-meta"])
+        .build();
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    text.set_hexpand(true);
+    text.set_valign(gtk::Align::Center);
+    text.append(&name);
+    text.append(&meta);
+    let change = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    lang.text(&change, "tooltip-text", K::ChangeFile);
+    let summary_inner = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    summary_inner.append(&leading);
+    summary_inner.append(&text);
+    summary_inner.append(&change);
+    let summary = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    summary.add_css_class("card");
+    summary.add_css_class("siphon-summary");
+    summary.set_visible(false);
+    summary.append(&summary_inner);
+
+    let error_label = gtk::Label::builder()
+        .xalign(0.)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .css_classes(["error"])
+        .build();
+    let error = Feedback::new(lang, error_label.clone(), Message::Literal(String::new()));
+    let error_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    error_actions.set_halign(gtk::Align::End);
+    let error_change = gtk::Button::new();
+    lang.text(&error_change, "label", K::ChangeFile);
+    let retry = gtk::Button::new();
+    lang.text(&retry, "label", K::Retry);
+    error_actions.append(&error_change);
+    error_actions.append(&retry);
+    let error_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    error_box.set_margin_start(12);
+    error_box.set_margin_end(12);
+    error_box.set_visible(false);
+    error_box.append(&error_label);
+    error_box.append(&error_actions);
+
+    let settings = adw::PreferencesGroup::new();
+    let format = flow::inline_choice(&settings, lang, K::Format, &AUDIO.map(|f| f.label()), &[]);
+    format.set_selected(flow::audio_index(defaults));
+    let track = flow::inline_choice(&settings, lang, K::Track, &[], &[]);
+    track.set_visible(false);
+    let (_name_row_widget, name_row) = name_row(&settings, lang);
+    let (_folder_row_widget, folder_row) = folder_row(&settings, lang, &defaults.output_dir);
+    settings.set_visible(false);
+
+    let invalid_label = gtk::Label::builder()
+        .xalign(0.)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .css_classes(["error"])
+        .visible(false)
+        .build();
+    invalid_label.set_margin_start(12);
+    invalid_label.set_margin_end(12);
+    let invalid = Feedback::new(lang, invalid_label.clone(), Message::Key(K::InvalidFolder));
+
+    let add = gtk::Button::builder()
+        .hexpand(true)
+        .sensitive(false)
+        .css_classes(["suggested-action"])
+        .visible(false)
+        .build();
+    lang.text(&add, "label", K::Add);
+
+    root.append(&empty);
+    root.append(&summary);
+    root.append(&error_box);
+    root.append(&settings);
+    root.append(&invalid.label);
+    root.append(&add);
+    page.append(&root);
+
+    let ui = Rc::new(Ui {
+        session,
+        empty,
+        summary,
+        leading,
+        spinner,
+        name,
+        meta,
+        error_box,
+        error,
+        retry,
+        error_change,
+        change,
+        choose,
+        settings,
+        format,
+        track,
+        name_row,
+        folder_row,
+        invalid,
+        add,
+        state: RefCell::new(State::Empty),
+        generation: Cell::new(0),
+        running: RefCell::new(None),
+    });
+
+    for button in [&ui.choose, &ui.change, &ui.error_change] {
+        let weak = Rc::downgrade(&ui);
+        button.connect_clicked(move |button| {
+            if let Some(ui) = weak.upgrade() {
+                pick_file(&ui, button);
+            }
+        });
+    }
+    let weak = Rc::downgrade(&ui);
+    ui.retry.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            let path = match &*ui.state.borrow() {
+                State::Failed { path } => Some(path.clone()),
+                _ => None,
+            };
+            if let Some(path) = path {
+                ui.start_inspect(path, false);
+            }
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    ui.add.connect_clicked(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.add_to_queue();
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    ui.track.connect_selected_notify(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.render_meta();
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    ui.session.lang.bind(&ui.meta, move |label, tr| {
+        if let Some(ui) = weak.upgrade() {
+            label.set_text(&ui.meta_text(tr));
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    ui.session.lang.bind(&ui.track, move |_, tr| {
+        if let Some(ui) = weak.upgrade() {
+            ui.refresh_tracks(tr);
+        }
+    });
+    attach_drop(&root, &ui);
+    let owner = ui.clone();
+    root.connect_unrealize(move |_| {
+        if let Some(token) = owner.running.borrow_mut().take() {
+            token.cancel();
+        }
+    });
 }

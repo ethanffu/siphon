@@ -14,23 +14,24 @@ Siphon wraps [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https:/
 ## Features & Goals
 
 - **Native Linux Desktop UX**: Built directly with Rust, GTK4, and libadwaita (no Electron, no WebView/Tauri) — low memory footprint, HiDPI/Wayland ready, and automatic dark/light theme following.
-- **Video & Audio Extraction**:
-  - Download videos with selectable resolution/codec and automatic video+audio muxing (`ffmpeg`).
-  - Extract audio tracks directly to **MP3**, **FLAC**, **M4A**, or **Opus**.
+- **Video & Audio**:
+  - Download videos in the best available quality with automatic video+audio muxing (`ffmpeg`).
+  - Download the best original audio stream without re-encoding.
+  - Convert local media to **MP3**, **M4A**, **FLAC**, or **Opus** in **Tools**, with automatic analysis, drag-and-drop, and multi-track selection.
   - First-class support for **YouTube** and **Bilibili** (separated DASH streams, browser cookies/authentication, and HTTP/SOCKS proxy support).
 - **Bilingual UI (`en_US` / `zh_CN`)**: Automatically follows the system locale (`LC_ALL`, `LC_MESSAGES`, `LANG`) without external `.mo` search path issues in portable AppImages.
 - **Multi-Distro Packaging**: Ubuntu .deb, Fedora .rpm, Arch .pkg.tar.zst and AppImage for x86-64 Linux.
 
 ## Using Siphon
 
-[View screenshots of the format picker and local tools](docs/screenshots)
+[View screenshots of the Save as menu and local tools](docs/screenshots)
 
-1. Paste one media URL into **Download**. Choose **Analyze** to preview it. Under **Save as**, open **Video** for **Best quality** or a specific stream. Separate streams merge into MKV. Combined streams keep their container. **Audio** offers MP3, FLAC, M4A and Opus.
+1. Paste one media URL into **Download**. Choose **Analyze** to preview it, including the selected quality. **Save as** has two choices: **Video** downloads the best available video plus audio, merging separate streams into MKV; **Audio** keeps the best original audio stream without re-encoding. Both always pick the highest available quality automatically.
 2. Select an output folder and click **Add to queue**. Hover over sizes to identify estimates. A dash indicates an unknown value. Download sizes may differ from final sizes after merging or conversion.
-3. In **Tools**, use **Extract Audio** to analyze a local file and select an audio track and format. To combine separate files, use **Merge Video and Audio** and analyze both files. Siphon copies the first video and separate audio tracks without re-encoding. Choose MKV or MP4. For MP4 use H.264, HEVC, MPEG-4 or AV1 video with AAC, MP3 or ALAC audio. Check duration warnings before queueing. Edit the output name without the extension. Siphon adds it automatically. Output folders under your home directory use `~` in all three forms and Preferences.
+3. In **Tools**, drop a media file onto the drop zone or choose one with **Choose File**. Siphon analyzes it automatically and shows a compact summary card with container, duration, codec, and channels. Pick an **Audio format** (MP3, M4A, FLAC, or Opus), edit the **Output name** directly (Siphon adds the extension), and choose an output folder. An **Audio track** selector appears only for files with multiple audio tracks. Output folders under your home directory use `~` in Tools, Download, and Preferences.
 4. **Queue** shows newest jobs first and starts waiting jobs in submission order. **Cancel** stops a job. Expand **Details** for failure information. **Retry** resubmits the same settings. Choose a new output name or folder for collisions. **Open** plays a saved file and **Open Folder** reveals it. **Clear finished** preserves files. Closing with unfinished work asks before cancelling it. Nothing resumes after exit.
 
-Open **Preferences** with Ctrl+, to change concurrency (1–8, default 3). Lowering the limit lets running jobs finish. Analysis has its own slot. Select System, English or Simplified Chinese to preview the language immediately throughout the window. Choose **Save preferences** to keep it, or dismiss the dialog to restore the previous language. The output folder, remote download mode and audio format are defaults for the next launch. These five defaults are saved atomically in `$XDG_CONFIG_HOME/siphon/preferences.json` (normally `~/.config/siphon/preferences.json`). Invalid settings fall back to defaults. Choose an existing writable directory if no suitable Downloads or home directory is available.
+Open **Preferences** with Ctrl+, to change concurrency (1–8, default 3). Lowering the limit lets running jobs finish. Analysis has its own slot. Select System, English or Simplified Chinese to preview the language immediately throughout the window. Choose **Save preferences** to keep it, or dismiss the dialog to restore the previous language. The output folder, Save as mode, Tools audio format, concurrency and language are defaults for the next launch. These five defaults are saved atomically in `$XDG_CONFIG_HOME/siphon/preferences.json` (normally `~/.config/siphon/preferences.json`). Invalid settings fall back to defaults. Choose an existing writable directory if no suitable Downloads or home directory is available.
 
 For restricted media, choose a browser on **Download** or set a Netscape cookies file in **Preferences** before analyzing. Saving a cookie file turns off browser cookies until you clear the file and save again. Use only accounts and media you have permission to access. The masked proxy field in **Preferences** accepts HTTP, HTTPS and SOCKS5 URLs. These options last for the current window and apply to subsequent analyses and downloads. Open **Preferences** to check **Runtime Tools**, including tools installed during AppImage setup. Siphon passes URLs and explicit proxies as subprocess arguments, which can be visible in local process listings. Avoid embedding credentials. Siphon ignores yt-dlp configuration files and leaves normal environment proxy settings intact.
 

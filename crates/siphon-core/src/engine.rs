@@ -9,7 +9,7 @@ use crate::error::Result;
 mod local;
 mod process;
 mod remote;
-pub use local::{LocalOperation, MediaInfo, Track, distinct, readable};
+pub use local::{LocalOperation, MediaInfo, Track, readable};
 pub use process::Cancellation;
 
 /// Boxed `Send` future alias used to keep engine traits dyn-compatible without proc-macro crates.
@@ -47,14 +47,6 @@ pub trait MediaProcessor: Send + Sync {
         input: &'a Path,
         output: &'a Path,
         format: AudioFormat,
-    ) -> BoxFuture<'a, Result<PathBuf>>;
-
-    /// Muxes separate video and audio stream files into a single container at `output`.
-    fn mux_streams<'a>(
-        &'a self,
-        video_input: &'a Path,
-        audio_input: &'a Path,
-        output: &'a Path,
     ) -> BoxFuture<'a, Result<PathBuf>>;
 }
 

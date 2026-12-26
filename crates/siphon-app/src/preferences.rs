@@ -22,8 +22,8 @@ pub fn show(parent: &adw::ApplicationWindow, session: Rc<Session>) {
         &group,
         lang,
         K::Mode,
-        &[tr.get(K::Video), tr.get(K::AudioOnly)],
-        &[K::Video, K::AudioOnly],
+        &[tr.get(K::Video), tr.get(K::Audio)],
+        &[K::Video, K::Audio],
     );
     mode.set_selected(u32::from(c.default_mode == DownloadMode::AudioExtract));
     let format = flow::choice(

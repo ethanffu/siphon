@@ -71,8 +71,7 @@ siphon/
   - `probe(url, config) -> Result<MediaItem>`: Inspects a remote URL (e.g., `yt-dlp --dump-single-json --no-playlist`) and returns normalized metadata and available `FormatOption` entries.
   - `download(request, on_progress) -> Result<PathBuf>`: Executes a download according to `DownloadMode` (`Video` or `AudioExtract`), streaming structured progress updates (`DownloadProgress`) back to the caller.
 - **`MediaProcessor`**:
-  - `extract_audio(input, output, format) -> Result<PathBuf>`: Extracts or transcodes audio to `Mp3`, `Flac`, `M4a`, or `Opus`.
-  - `mux_streams(video_input, audio_input, output) -> Result<PathBuf>`: Combines separated video and audio tracks without unnecessary video re-encoding (`-c:v copy`).
+  - `extract_audio(input, output, format) -> Result<PathBuf>`: Extracts or transcodes audio from a local media file to `Mp3`, `Flac`, `M4a`, or `Opus`.
 
 ### Session scheduling and cancellation
 
@@ -84,7 +83,9 @@ Only the output folder, mode, audio format, concurrency and language are persist
 
 Both engines accept a per-job `Cancellation` through `with_cancellation`. Each child starts in its own Unix process group with stdin closed and both output pipes drained concurrently. Cancellation kills the group and waits for the direct child. Dropping the running future also signals the group. Tool failures expose an exit code and a localized hint. Raw commands, metadata dumps and stderr are never logged by Siphon.
 
-The download selector accepts a single probed video format ID. A video-only ID is paired with best audio, and a combined ID is used as-is. yt-dlp reports the final path after post-processing. FFmpeg handles local extraction or stream copies and emits timestamps, which are normalized against the duration when available. Tools requires ffprobe for stream inspection. Both forms revalidate inputs at execution time. Private temporary directories hold in-progress files and copies of explicit cookie jars. An atomic no-replace rename (with a hard link fallback) publishes a nonempty regular file without replacing an existing path. Temporary files are removed when the job finishes or is cancelled.
+**Save as** offers exactly two modes. Video always requests the best available video plus best audio (`bv*+ba/b`) and merges separated streams into MKV; combined formats keep their container. Audio requests the best audio stream (`ba/b`) and extracts it with yt-dlp `--audio-format best`, preserving the original encoded audio stream without re-encoding. The two-choice popover is built once when the form is created so it opens instantly regardless of how many formats the probe returned, and the preview summarizes the selected best quality. yt-dlp reports the final path after post-processing.
+
+FFmpeg handles local audio extraction in **Tools** and emits timestamps, which are normalized against the duration when available. Tools requires ffprobe for stream inspection, analyzes files automatically after picker selection or drag-and-drop, hides the track selector for single-track files, and shows container, duration, codec and channels in the summary card. Both forms revalidate inputs at execution time. Private temporary directories hold in-progress files and copies of explicit cookie jars. An atomic no-replace rename (with a hard link fallback) publishes a nonempty regular file without replacing an existing path. Temporary files are removed when the job finishes or is cancelled.
 
 ### Platform Priorities: YouTube & Bilibili
 
@@ -93,7 +94,7 @@ YouTube and Bilibili are first-class target platforms and shape the engine desig
 - **Separated DASH video/audio streams**: Both YouTube (high-resolution VP9/AV1/H.264) and Bilibili (`1080p+` / `4K` / `HDR`) serve video and audio as separate streams. The `yt-dlp` + `ffmpeg` pipeline passes `--ffmpeg-location` explicitly using Siphon's resolved `ffmpeg` binary and muxes streams cleanly into the target container (`mp4` / `mkv` / `webm`).
 - **Cookies & Authentication**: High-bitrate Bilibili streams (`1080P高码率`, `4K`) and age-/login-restricted YouTube videos require session cookies. `AppConfig` and `DownloadRequest` support both `--cookies-from-browser <browser>` (Firefox, Chromium, Chrome, Brave, Edge) and explicit Netscape `cookies.txt` file paths (`--cookies <path>`).
 - **Proxy Support**: Explicit `proxy_url` (`http://`, `https://`, `socks5://`) forwarded to `yt-dlp --proxy` so users behind corporate firewalls or regional routing setups do not need to modify global system proxy settings.
-- **Audio Extraction**: Supports both direct audio-only stream download + remux/transcode (`Mp3`, `Flac`, `M4a`, `Opus`) and local file audio extraction via `MediaProcessor`.
+- **Audio**: Downloads preserve the best original source audio stream without re-encoding. Local conversion to `Mp3`, `Flac`, `M4a`, or `Opus` is handled by `MediaProcessor` in the Tools tab.
 
 ---
 
@@ -132,8 +133,8 @@ The [CI workflow](.github/workflows/ci.yml) runs format, Clippy, tests and build
 
 Fresh containers exercise each artifact. Only matching version tags can publish the tested files after every check passes. See [build and release instructions](packaging/README.md).
 
-## Local media regression investigation
+## Local media extraction
 
-On 034ff6a the processor merged a generated H.264 file named `中文 片段 [1] &.mkv` with a separate WAV. Passing an empty or absent audio path reproduced ENOENT at canonicalization. The old form allowed both and translated all I/O errors to the same advice about paths, space and permissions. Extracting from a video without audio instead failed at FFmpeg stream mapping. The screenshot alone cannot identify the original failure. Input availability, stream details, destination filesystem and permissions on that machine remain unknown.
+**Tools** accepts a local media file from the file picker or drag-and-drop and analyzes it automatically with ffprobe. Files without audio are rejected with a localized error, and probe failures show an inline error with retry and choose-another-file actions. The track selector appears only when multiple audio tracks exist; the summary card shows container, duration, codec and channels for the selected track. Extracted audio is converted with FFmpeg to MP3, M4A, FLAC or Opus.
 
-Run `cargo test -p siphon-core --test smoke -- --ignored` for generated fixtures. Tools checks for readable distinct regular files and excludes cover art from video selection. A duration gap over both two seconds and one percent of the longer file triggers a warning. Stream copy retains both full tracks. Process errors expose the tool, exit code and a localized category. Raw stderr can contain paths or credentials and stays private.
+Run `cargo test -p siphon-core --test smoke -- --ignored` for generated fixtures. Process errors expose the tool, exit code and a localized category. Raw stderr can contain paths or credentials and stays private.

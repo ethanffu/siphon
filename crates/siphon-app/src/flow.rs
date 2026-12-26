@@ -1,5 +1,5 @@
 //! Media forms and independent analysis. Only plain data crosses the GTK thread boundary.
-use crate::formats::{Selection, Selector};
+use crate::formats::Selector;
 use crate::language::{Feedback, Language, Message};
 use gtk4::{self as gtk, gio, glib};
 use libadwaita::{self as adw, prelude::*};
@@ -27,10 +27,9 @@ const BROWSERS: [&str; 5] = ["firefox", "chromium", "chrome", "brave", "edge"];
 pub enum Job {
     Probe(String, AppConfig),
     Download(DownloadRequest, Option<String>, String),
-    Inspect(PathBuf, Option<PathBuf>),
+    Inspect(PathBuf),
     Local {
         input: PathBuf,
-        audio: Option<PathBuf>,
         output: PathBuf,
         track: usize,
         format: AudioFormat,
@@ -39,7 +38,7 @@ pub enum Job {
 pub enum Outcome {
     Analyzed(MediaItem),
     Saved(PathBuf),
-    Inspected(engine::MediaInfo, Option<engine::MediaInfo>),
+    Inspected(engine::MediaInfo),
 }
 
 impl Job {
@@ -72,34 +71,17 @@ impl Job {
         match self {
             Self::Probe(url, c) => remote()?.probe(&url, &c).await.map(Outcome::Analyzed),
             Self::Download(r, _, _) => remote()?.download(&r, progress).await.map(Outcome::Saved),
-            Self::Inspect(input, audio) => {
+            Self::Inspect(input) => {
                 let processor = local()?;
-                let input = engine::readable(
-                    &input,
-                    if audio.is_some() {
-                        K::NeedVideo
-                    } else {
-                        K::ChooseMedia
-                    },
-                )?;
+                let input = engine::readable(&input, K::ChooseMedia)?;
                 let media = processor.inspect(&input).await?;
-                let audio = if let Some(audio) = audio {
-                    let audio = engine::readable(&audio, K::NeedAudio)?;
-                    engine::distinct(&input, &audio)?;
-                    let second = processor.inspect(&audio).await?;
-                    media.check_merge(&second, false)?;
-                    Some(second)
-                } else {
-                    if media.audio.is_empty() {
-                        return Err(SiphonError::InvalidInput(K::NoAudio));
-                    }
-                    None
-                };
-                Ok(Outcome::Inspected(media, audio))
+                if media.audio.is_empty() {
+                    return Err(SiphonError::InvalidInput(K::NoAudio));
+                }
+                Ok(Outcome::Inspected(media))
             }
             Self::Local {
                 input,
-                audio,
                 output,
                 format,
                 track,
@@ -108,10 +90,7 @@ impl Job {
                 processor
                     .process(
                         &input,
-                        audio.as_deref().map_or(
-                            LocalOperation::ExtractTrack(format, track),
-                            LocalOperation::Mux,
-                        ),
+                        LocalOperation::ExtractTrack(format, track),
                         &output,
                         progress,
                     )
@@ -138,17 +117,23 @@ fn expanded(path: &Path, home: &Path) -> PathBuf {
     }
 }
 
+pub fn abbreviate_home(path: &Path) -> PathBuf {
+    abbreviated(path, &glib::home_dir())
+}
+pub fn expand_home(path: &Path) -> PathBuf {
+    expanded(path, &glib::home_dir())
+}
 pub fn destination(group: &adw::PreferencesGroup, lang: &Language, path: &Path) -> adw::EntryRow {
     let row = entry(group, lang, K::Destination);
     row.connect_changed(|row| row.set_tooltip_text(Some(&output_dir(row).to_string_lossy())));
-    row.set_text(&abbreviated(path, &glib::home_dir()).to_string_lossy());
+    row.set_text(&abbreviate_home(path).to_string_lossy());
     let focus = gtk::EventControllerFocus::new();
     let weak = row.downgrade();
     focus.connect_leave(move |_| {
         if let Some(row) = weak.upgrade() {
             let path = output_dir(&row);
             if path.is_absolute() {
-                row.set_text(&abbreviated(&path, &glib::home_dir()).to_string_lossy());
+                row.set_text(&abbreviate_home(&path).to_string_lossy());
             }
         }
     });
@@ -186,7 +171,19 @@ pub fn entry(group: &adw::PreferencesGroup, lang: &Language, key: K) -> adw::Ent
     if matches!(key, K::Destination | K::Cookies) {
         row.add_suffix(&browse(&row, lang, key));
     }
+    hide_edit_icon(row.upcast_ref());
     row
+}
+
+fn hide_edit_icon(widget: &gtk::Widget) {
+    if widget.has_css_class("edit-icon") {
+        widget.set_visible(false);
+    }
+    let mut child = widget.first_child();
+    while let Some(node) = child {
+        hide_edit_icon(&node);
+        child = node.next_sibling();
+    }
 }
 pub fn browse(row: &adw::EntryRow, lang: &Language, key: K) -> gtk::Button {
     let button = gtk::Button::builder()
@@ -211,7 +208,7 @@ pub fn browse(row: &adw::EntryRow, lang: &Language, key: K) -> gtk::Button {
         let picked = move |r: std::result::Result<gio::File, glib::Error>| {
             if let (Some(row), Some(path)) = (weak.upgrade(), r.ok().and_then(|f| f.path())) {
                 let path = if key == K::Destination {
-                    abbreviated(&path, &glib::home_dir())
+                    abbreviate_home(&path)
                 } else {
                     path
                 };
@@ -233,8 +230,27 @@ pub fn choice(
     options: &[&str],
     translated: &'static [K],
 ) -> adw::ComboRow {
+    choice_with(group, lang, key, options, translated, true)
+}
+pub fn inline_choice(
+    group: &adw::PreferencesGroup,
+    lang: &Language,
+    key: K,
+    options: &[&str],
+    translated: &'static [K],
+) -> adw::ComboRow {
+    choice_with(group, lang, key, options, translated, false)
+}
+fn choice_with(
+    group: &adw::PreferencesGroup,
+    lang: &Language,
+    key: K,
+    options: &[&str],
+    translated: &'static [K],
+    subtitle: bool,
+) -> adw::ComboRow {
     let row = adw::ComboRow::builder()
-        .use_subtitle(true)
+        .use_subtitle(subtitle)
         .use_markup(false)
         .model(&gtk::StringList::new(options))
         .build();
@@ -413,17 +429,11 @@ pub fn populate(
         });
         start.connect_clicked(move |_| {
             let c = config();
-            let (format_selector, title) = formats.request();
-            let (mode, audio_format) = match formats.selected.get() {
-                Selection::Audio(f) => (DownloadMode::AudioExtract, f),
-                _ => (DownloadMode::Video, c.default_audio_format),
-            };
+            let (mode, title) = formats.request();
             session.submit(Job::Download(
                 DownloadRequest {
                     url: input.text().trim().into(),
                     mode,
-                    audio_format,
-                    format_selector,
                     output_dir: c.output_dir,
                     cookies_file: c.cookies_file,
                     cookies_from_browser: c.cookies_from_browser,
