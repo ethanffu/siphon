@@ -1,15 +1,15 @@
 //! Local audio extraction with automatic stream analysis and a compact card layout.
 use crate::{
     flow::{self, AUDIO, Job, Outcome},
-    formats::{codec_label, container_label},
     language::{Feedback, Message, duration},
+    metadata::{channels, codec_label, container_label, join, track},
     session::Session,
 };
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
 use siphon_core::{
     AppConfig, TextKey as K, Translator,
-    engine::{Cancellation, MediaInfo, Track},
+    engine::{Cancellation, MediaInfo},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -35,6 +35,13 @@ const DROP_CSS: &str = "
 }
 .siphon-meta {
   color: @window_fg_color;
+}
+.siphon-field-entry {
+  min-height: 0;
+  padding-left: 0;
+  padding-right: 0;
+  background: none;
+  box-shadow: none;
 }
 ";
 
@@ -84,24 +91,6 @@ struct Ui {
     running: RefCell<Option<Cancellation>>,
 }
 
-fn track_text(index: usize, track: &Track, tr: Translator) -> String {
-    let mut parts = vec![(index + 1).to_string(), codec_label(&track.codec)];
-    if !track.language.is_empty() && track.language != "und" {
-        parts.push(track.language.to_uppercase());
-    }
-    parts.push(channels_text(track.channels, tr));
-    parts.join(" · ")
-}
-
-fn channels_text(channels: u64, tr: Translator) -> String {
-    match channels {
-        0 => "—".into(),
-        1 => tr.get(K::Mono).into(),
-        2 => tr.get(K::Stereo).into(),
-        n => format!("{n} {}", tr.get(K::Channels)),
-    }
-}
-
 fn time(media: &MediaInfo) -> String {
     duration(media.duration.map(|d| d.round() as u64))
 }
@@ -118,15 +107,15 @@ impl Ui {
                     .and_then(|ext| ext.to_str())
                     .map_or_else(|| "—".into(), container_label);
                 let selected = self.track.selected() as usize;
-                let (codec, channels) = media
+                let (codec, channel_layout) = media
                     .audio
                     .get(selected)
                     .or_else(|| media.audio.first())
                     .map_or_else(
                         || ("—".into(), "—".into()),
-                        |track| (codec_label(&track.codec), channels_text(track.channels, tr)),
+                        |track| (codec_label(&track.codec), channels(track.channels, tr)),
                     );
-                format!("{container} · {} · {codec} · {channels}", time(media))
+                join([container, time(media), codec, channel_layout])
             }
         }
     }
@@ -140,8 +129,8 @@ impl Ui {
             return;
         };
         let model = gtk::StringList::new(&[]);
-        for (index, track) in media.audio.iter().enumerate() {
-            model.append(&track_text(index, track, tr));
+        for (index, audio) in media.audio.iter().enumerate() {
+            model.append(&track(index, audio, tr));
         }
         let current = self.track.selected();
         let selected = if current < media.audio.len() as u32 {
@@ -283,13 +272,18 @@ fn name_row(
 ) -> (adw::PreferencesRow, gtk::Entry) {
     let row = adw::PreferencesRow::new();
     lang.text(&row, "title", K::Filename);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    body.set_margin_start(14);
-    body.set_margin_end(14);
-    body.set_margin_top(10);
-    body.set_margin_bottom(10);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.set_margin_start(12);
+    body.set_margin_end(12);
+    body.set_margin_top(6);
+    body.set_margin_bottom(6);
     let title = field_label(lang, K::Filename);
-    let entry = gtk::Entry::builder().has_frame(false).hexpand(true).build();
+    let entry = gtk::Entry::builder()
+        .has_frame(false)
+        .css_classes(["flat", "siphon-field-entry"])
+        .hexpand(true)
+        .xalign(0.)
+        .build();
     entry.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
     entry.connect_changed(|entry| entry.set_tooltip_text(Some(&entry.text())));
     body.append(&title);
@@ -306,18 +300,17 @@ fn folder_row(
 ) -> (adw::PreferencesRow, gtk::Entry) {
     let row = adw::PreferencesRow::new();
     lang.text(&row, "title", K::Destination);
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    line.set_margin_start(14);
-    line.set_margin_end(10);
-    line.set_margin_top(8);
-    line.set_margin_bottom(8);
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    body.set_margin_start(12);
+    body.set_margin_end(12);
+    body.set_margin_top(6);
+    body.set_margin_bottom(6);
     let title = field_label(lang, K::Destination);
-    title.set_valign(gtk::Align::Center);
     let entry = gtk::Entry::builder()
         .has_frame(false)
+        .css_classes(["flat", "siphon-field-entry"])
         .hexpand(true)
-        .xalign(1.0)
-        .valign(gtk::Align::Center)
+        .xalign(0.)
         .build();
     entry.update_relation(&[gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()])]);
     entry.connect_changed(|entry| {
@@ -362,10 +355,13 @@ fn folder_row(
             }
         });
     });
-    line.append(&title);
-    line.append(&entry);
-    line.append(&browse);
-    row.set_child(Some(&line));
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    text.set_hexpand(true);
+    text.append(&title);
+    text.append(&entry);
+    body.append(&text);
+    body.append(&browse);
+    row.set_child(Some(&body));
     group.add(&row);
     (row, entry)
 }
@@ -508,13 +504,15 @@ pub fn populate(page: &gtk::Box, session: Rc<Session>, defaults: &AppConfig) {
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .css_classes(["caption", "siphon-meta"])
         .build();
-    let text = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    let media_file = field_label(lang, K::MediaFile);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
     text.set_hexpand(true);
     text.set_valign(gtk::Align::Center);
+    text.append(&media_file);
     text.append(&name);
     text.append(&meta);
     let change = gtk::Button::builder()
-        .icon_name("folder-open-symbolic")
+        .icon_name("document-open-symbolic")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build();
@@ -540,7 +538,15 @@ pub fn populate(page: &gtk::Box, session: Rc<Session>, defaults: &AppConfig) {
     let error_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     error_actions.set_halign(gtk::Align::End);
     let error_change = gtk::Button::new();
-    lang.text(&error_change, "label", K::ChangeFile);
+    let error_change_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    error_change_content.append(&gtk::Image::from_icon_name("document-open-symbolic"));
+    let error_change_label = gtk::Label::new(None);
+    lang.text(&error_change_label, "label", K::ChangeFile);
+    error_change_content.append(&error_change_label);
+    error_change.set_child(Some(&error_change_content));
+    error_change.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
+        error_change_label.upcast_ref()
+    ])]);
     let retry = gtk::Button::new();
     lang.text(&retry, "label", K::Retry);
     error_actions.append(&error_change);
@@ -553,7 +559,13 @@ pub fn populate(page: &gtk::Box, session: Rc<Session>, defaults: &AppConfig) {
     error_box.append(&error_actions);
 
     let settings = adw::PreferencesGroup::new();
-    let format = flow::inline_choice(&settings, lang, K::Format, &AUDIO.map(|f| f.label()), &[]);
+    let format = flow::inline_choice(
+        &settings,
+        lang,
+        K::OutputFormat,
+        &AUDIO.map(|f| f.label()),
+        &[],
+    );
     format.set_selected(flow::audio_index(defaults));
     let track = flow::inline_choice(&settings, lang, K::Track, &[], &[]);
     track.set_visible(false);

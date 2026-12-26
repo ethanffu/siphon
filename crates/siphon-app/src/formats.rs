@@ -1,6 +1,7 @@
-//! Save as selector. The popover is built once so opening stays instant with many probed formats.
+//! Output format selector. The popover is built once so opening stays instant with many probed formats.
 use crate::language::{Language, size};
-use gtk4 as gtk;
+use crate::metadata::{audio_container_label, codec_label, container_label, fps, join};
+use gtk4::{self as gtk, gdk, glib};
 use libadwaita::{self as adw, prelude::*};
 use siphon_core::{AppConfig, DownloadMode, FormatOption, MediaItem, TextKey as K, Translator};
 use std::{
@@ -56,41 +57,6 @@ fn videos(item: &MediaItem) -> Vec<usize> {
     });
     ids
 }
-pub(crate) fn codec_label(raw: &str) -> String {
-    let base = raw.split('.').next().unwrap_or(raw).to_ascii_lowercase();
-    match base.as_str() {
-        "avc1" | "avc3" | "h264" => "H.264".into(),
-        "hev1" | "hvc1" | "hevc" => "HEVC".into(),
-        "av01" => "AV1".into(),
-        "vp9" | "vp09" => "VP9".into(),
-        "opus" => "Opus".into(),
-        "aac" | "mp4a" => "AAC".into(),
-        "flac" => "FLAC".into(),
-        "mp3" => "MP3".into(),
-        "vorbis" => "Vorbis".into(),
-        "alac" => "ALAC".into(),
-        "wav" => "WAV".into(),
-        "ac3" => "AC-3".into(),
-        "eac3" => "E-AC-3".into(),
-        "dts" => "DTS".into(),
-        _ => base.to_uppercase(),
-    }
-}
-pub(crate) fn container_label(ext: &str) -> String {
-    match ext.to_ascii_lowercase().as_str() {
-        "mkv" => "MKV".into(),
-        "mp4" => "MP4".into(),
-        "webm" => "WebM".into(),
-        "mov" => "MOV".into(),
-        "m4a" => "M4A".into(),
-        "mp3" => "MP3".into(),
-        "flac" => "FLAC".into(),
-        "opus" => "OPUS".into(),
-        "ogg" => "OGG".into(),
-        "wav" => "WAV".into(),
-        other => other.to_uppercase(),
-    }
-}
 fn codec(f: &FormatOption) -> String {
     codec_label(f.vcodec.as_deref().unwrap_or("—"))
 }
@@ -98,24 +64,7 @@ fn audio_codec(f: &FormatOption) -> String {
     codec_label(f.acodec.as_deref().unwrap_or("—"))
 }
 fn audio_container(f: &FormatOption) -> String {
-    match f
-        .acodec
-        .as_deref()
-        .unwrap_or("")
-        .split('.')
-        .next()
-        .unwrap()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "opus" => "OPUS".into(),
-        "aac" | "mp4a" | "alac" => "M4A".into(),
-        "vorbis" => "OGG".into(),
-        "mp3" => "MP3".into(),
-        "flac" => "FLAC".into(),
-        "wav" => "WAV".into(),
-        _ => f.ext.to_uppercase(),
-    }
+    audio_container_label(f.acodec.as_deref().unwrap_or(""), &f.ext)
 }
 /// Best original audio-only stream, falling back to the best combined stream.
 fn audio(item: &MediaItem) -> Option<&FormatOption> {
@@ -143,24 +92,18 @@ fn columns(tr: Translator, source: Option<&FormatOption>, f: &FormatOption) -> [
     let ext = container_label(&f.ext);
     [
         f.resolution.clone().unwrap_or_else(|| "—".into()),
-        f.fps.map_or_else(
-            || "—".into(),
-            |v| format!("{} {}", (v * 100.).round() / 100., tr.get(K::Fps)),
-        ),
-        if f.is_video_only() { "MKV".into() } else { ext },
+        f.fps.map_or_else(|| "—".into(), |v| fps(v, tr)),
+        if f.is_video_only() {
+            container_label("mkv")
+        } else {
+            ext
+        },
         codec(f),
         size(transfer(source, f)),
     ]
 }
 fn video_summary(tr: Translator, item: &MediaItem) -> String {
-    best_video(item).map_or_else(
-        || "—".into(),
-        |f| {
-            columns(tr, audio(item), f)
-                .map(|part| part.replace(' ', "\u{a0}"))
-                .join(" · ")
-        },
-    )
+    best_video(item).map_or_else(|| "—".into(), |f| join(columns(tr, audio(item), f)))
 }
 fn audio_summary(item: &MediaItem) -> String {
     audio_stream(item).map_or_else(
@@ -173,13 +116,42 @@ fn audio_summary(item: &MediaItem) -> String {
                 parts.push(container);
             }
             parts.push(size(f.filesize_bytes));
-            parts.join(" · ").replace(' ', "\u{a0}")
+            join(parts)
         },
     )
 }
 
+const FORMAT_CSS: &str = "
+.siphon-row-choice > button,
+.siphon-row-choice > button:hover,
+.siphon-row-choice > button:active,
+.siphon-row-choice > button:checked,
+.siphon-row-choice > button:checked:hover,
+.siphon-row-choice > button:checked:active {
+  background: none;
+  box-shadow: none;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+}
+";
+
+fn install_css() {
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_bytes(&glib::Bytes::from_static(FORMAT_CSS.as_bytes()));
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
 pub struct Selector {
     menu: gtk::MenuButton,
+    value: gtk::Label,
     row: adw::ActionRow,
     checks: RefCell<Vec<(Selection, gtk::Button, gtk::Image)>>,
     pub summary: gtk::Label,
@@ -189,16 +161,23 @@ pub struct Selector {
 }
 impl Selector {
     pub fn new(group: &adw::PreferencesGroup, lang: &Language, defaults: &AppConfig) -> Rc<Self> {
+        install_css();
+        let value = gtk::Label::builder().xalign(1.).build();
+        let arrow = gtk::Image::from_icon_name("pan-down-symbolic");
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        content.append(&value);
+        content.append(&arrow);
         let menu = gtk::MenuButton::builder()
-            .icon_name("pan-down-symbolic")
+            .child(&content)
+            .has_frame(false)
             .valign(gtk::Align::Center)
-            .css_classes(["flat"])
+            .css_classes(["flat", "siphon-row-choice"])
             .build();
         let row = adw::ActionRow::builder()
             .use_markup(false)
             .activatable_widget(&menu)
             .build();
-        lang.text(&row, "title", K::Mode);
+        lang.text(&row, "title", K::OutputFormat);
         row.add_suffix(&menu);
         group.add(&row);
         let pop = gtk::Popover::builder().halign(gtk::Align::End).build();
@@ -211,6 +190,7 @@ impl Selector {
         let this = Rc::new(Self {
             checks: Default::default(),
             menu,
+            value,
             row,
             summary: gtk::Label::builder()
                 .xalign(0.)
@@ -248,14 +228,14 @@ impl Selector {
         let tr = self.tr.get();
         let selection = self.selected.get();
         let name = tr.get(selection.key());
-        self.row.set_subtitle(name);
+        self.value.set_text(name);
         for (choice, button, check) in self.checks.borrow().iter() {
             let active = *choice == selection;
             check.set_opacity(if active { 1. } else { 0. });
             button.update_state(&[gtk::accessible::State::Selected(Some(active))]);
         }
         self.menu
-            .set_tooltip_text(Some(&format!("{} · {name}", tr.get(K::Mode))));
+            .set_tooltip_text(Some(&format!("{} · {name}", tr.get(K::OutputFormat))));
         let item = self.item.borrow();
         let Some(m) = item.as_ref() else {
             self.summary.set_text("");
@@ -366,9 +346,14 @@ fn best_quality_sources_are_selected_for_both_modes() {
     let combined = columns(tr, audio(&item), &item.formats[3]);
     assert_eq!(combined[2], "MP4");
     assert_eq!(combined[4], "1.0 KiB");
+    assert_eq!(
+        video_summary(tr, &item),
+        "1080p · 60 fps · MKV · H.264 · 2.0 KiB"
+    );
+    assert!(!video_summary(tr, &item).contains("\u{a0}"));
     // Audio keeps the best original stream (last in yt-dlp's worst-to-best order).
     assert_eq!(audio(&item).unwrap().format_id, "high");
-    assert_eq!(audio_summary(&item), "Opus\u{a0}·\u{a0}1.0\u{a0}KiB");
+    assert_eq!(audio_summary(&item), "Opus · 1.0 KiB");
     assert_eq!(audio(&item).unwrap().acodec.as_deref(), Some("opus"));
     item.formats[1].filesize_bytes = None;
     assert_eq!(columns(tr, audio(&item), &item.formats[2])[4], "—");
@@ -377,10 +362,10 @@ fn best_quality_sources_are_selected_for_both_modes() {
     assert_eq!(audio(&item), None);
     let fallback = audio_stream(&item).unwrap();
     assert_eq!(fallback.format_id, "c");
-    assert_eq!(
-        audio_summary(&item),
-        "AAC\u{a0}·\u{a0}M4A\u{a0}·\u{a0}1.0\u{a0}KiB"
-    );
+    assert_eq!(audio_summary(&item), "AAC · M4A · 1.0 KiB");
+
+    let zh = Translator::new(siphon_core::Locale::ZhCn);
+    assert_eq!(columns(zh, None, best_video(&item).unwrap())[1], "60 帧/秒");
 }
 
 #[cfg(test)]
@@ -416,7 +401,7 @@ mod integration {
 
     #[test]
     #[ignore = "requires GTK display"]
-    fn save_as_has_only_video_and_audio() {
+    fn output_format_has_only_video_and_audio() {
         // GTK may already be initialized on the thread running the queue test.
         if std::env::var_os("SIPHON_SELECTOR_CHILD").is_none() {
             assert!(
@@ -424,7 +409,7 @@ mod integration {
                     .args([
                         "--ignored",
                         "--exact",
-                        "formats::integration::save_as_has_only_video_and_audio",
+                        "formats::integration::output_format_has_only_video_and_audio",
                         "--nocapture"
                     ])
                     .env("SIPHON_SELECTOR_CHILD", "1")
@@ -471,6 +456,24 @@ mod integration {
         eprintln!("update {:?}", start.elapsed());
         assert!(selector.summary.text().contains("858p"));
         settle(300);
+        assert_eq!(selector.row.title(), "Output format");
+        assert!(
+            selector
+                .row
+                .subtitle()
+                .as_deref()
+                .unwrap_or_default()
+                .is_empty()
+        );
+        assert_eq!(selector.value.text(), "Video");
+        assert!(!selector.menu.has_frame());
+        assert!(selector.menu.has_css_class("flat"));
+        assert!(
+            crate::smoke::find::<gtk::Image>(selector.menu.upcast_ref(), &|image| {
+                image.icon_name().as_deref() == Some("pan-down-symbolic")
+            })
+            .is_some()
+        );
         let pop = selector.menu.popover().unwrap();
         fn labels(root: &gtk::Widget, found: &mut Vec<String>) {
             if let Some(label) = root.downcast_ref::<gtk::Label>() {
@@ -491,8 +494,9 @@ mod integration {
             assert!(crate::smoke::find::<gtk::ListView>(pop.upcast_ref(), &|_| true).is_none());
             crate::smoke::click_label(pop.upcast_ref(), "Audio");
             assert_eq!(selector.selected.get(), Selection::Audio);
-            assert_eq!(selector.row.subtitle().as_deref(), Some("Audio"));
-            assert!(selector.summary.text().contains("Opus"));
+            assert_eq!(selector.value.text(), "Audio");
+            assert_eq!(selector.summary.text(), "Opus · 1.0 MiB");
+            assert!(selector.summary.text().contains(" · "));
             assert_eq!(
                 selector.request(),
                 (DownloadMode::AudioExtract, Some("Title".into()))
@@ -502,7 +506,11 @@ mod integration {
             paint(&pop, || selector.menu.popup());
             crate::smoke::click_label(pop.upcast_ref(), "Video");
             assert_eq!(selector.selected.get(), Selection::Video);
-            assert!(selector.summary.text().contains("858p"));
+            assert_eq!(selector.value.text(), "Video");
+            assert_eq!(
+                selector.summary.text(),
+                "858p · 60 fps · MP4 · H.264 · 1.0 MiB"
+            );
             assert_eq!(
                 selector.request(),
                 (DownloadMode::Video, Some("Title".into()))

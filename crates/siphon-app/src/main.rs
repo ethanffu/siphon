@@ -4,6 +4,7 @@ mod app;
 mod flow;
 mod formats;
 mod language;
+mod metadata;
 mod preferences;
 mod preview;
 mod session;

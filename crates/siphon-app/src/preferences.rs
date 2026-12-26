@@ -21,7 +21,7 @@ pub fn show(parent: &adw::ApplicationWindow, session: Rc<Session>) {
     let mode = flow::choice(
         &group,
         lang,
-        K::Mode,
+        K::DownloadFormat,
         &[tr.get(K::Video), tr.get(K::Audio)],
         &[K::Video, K::Audio],
     );

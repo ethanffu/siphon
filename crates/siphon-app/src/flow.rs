@@ -189,6 +189,7 @@ pub fn browse(row: &adw::EntryRow, lang: &Language, key: K) -> gtk::Button {
     let button = gtk::Button::builder()
         .icon_name("folder-open-symbolic")
         .valign(gtk::Align::Center)
+        .css_classes(["flat"])
         .build();
     lang.text(&button, "tooltip-text", K::Browse);
 

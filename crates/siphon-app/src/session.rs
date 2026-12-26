@@ -206,7 +206,7 @@ impl Session {
                 },
                 metadata.clone(),
             ),
-            Job::Local { input, output, .. } => (
+            Job::Local { input, format, .. } => (
                 Some(
                     input
                         .file_name()
@@ -214,12 +214,8 @@ impl Session {
                         .to_string_lossy()
                         .into_owned(),
                 ),
-                K::AudioExtractTitle,
-                output
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_uppercase(),
+                K::Tools,
+                format.label().to_string(),
             ),
             Job::Inspect(..) | Job::Probe(..) => unreachable!(),
         };
