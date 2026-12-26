@@ -70,14 +70,14 @@ fn best(item: &MediaItem) -> Option<&FormatOption> {
         .and_then(|_| formats().find(|f| f.is_video_only()))
         .or_else(|| formats().find(|f| f.has_video() && f.has_audio()))
 }
-fn transfer(item: &MediaItem, f: &FormatOption) -> Option<u64> {
+fn transfer(source: Option<&FormatOption>, f: &FormatOption) -> Option<u64> {
     if f.is_video_only() {
-        f.filesize_bytes?.checked_add(audio(item)?.filesize_bytes?)
+        f.filesize_bytes?.checked_add(source?.filesize_bytes?)
     } else {
         f.filesize_bytes
     }
 }
-fn columns(item: &MediaItem, f: &FormatOption) -> [String; 5] {
+fn columns(source: Option<&FormatOption>, f: &FormatOption) -> [String; 5] {
     let ext = f.ext.to_uppercase();
     [
         f.resolution.clone().unwrap_or_else(|| "—".into()),
@@ -87,11 +87,21 @@ fn columns(item: &MediaItem, f: &FormatOption) -> [String; 5] {
         ),
         if f.is_video_only() { "MKV".into() } else { ext },
         codec(f).into(),
-        size(transfer(item, f)),
+        size(transfer(source, f)),
     ]
 }
 
+#[derive(Clone)]
+struct Quality {
+    index: usize,
+    text: String,
+    tip: String,
+}
 pub struct Selector {
+    current: gtk::Label,
+    checks: RefCell<Vec<(Selection, gtk::Button, gtk::Image)>>,
+    qualities: gtk::gio::ListStore,
+    indices: RefCell<Vec<usize>>,
     menu: gtk::MenuButton,
     row: adw::ActionRow,
     pub summary: gtk::Label,
@@ -121,6 +131,16 @@ impl Selector {
             Selection::Auto
         };
         let this = Rc::new(Self {
+            current: gtk::Label::builder()
+                .css_classes(["caption"])
+                .margin_top(6)
+                .margin_bottom(4)
+                .max_width_chars(29)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                .build(),
+            checks: Default::default(),
+            qualities: gtk::gio::ListStore::new::<gtk::glib::BoxedAnyObject>(),
+            indices: Default::default(),
             menu,
             row,
             summary: gtk::Label::builder()
@@ -134,16 +154,11 @@ impl Selector {
             selected: Cell::new(selected),
         });
         let weak = Rc::downgrade(&this);
+        this.setup(&pop, lang);
         lang.bind(&this.row, move |_, tr| {
             if let Some(s) = weak.upgrade() {
                 s.tr.set(tr);
                 s.render()
-            }
-        });
-        let weak = Rc::downgrade(&this);
-        pop.connect_show(move |pop| {
-            if let Some(s) = weak.upgrade() {
-                s.populate(pop)
             }
         });
         this
@@ -153,6 +168,31 @@ impl Selector {
         if matches!(self.selected.get(), Selection::Video(_)) {
             self.selected.set(Selection::Auto)
         }
+        let mut indices = Vec::new();
+        let mut rows = Vec::new();
+        if let Some(m) = &item {
+            let mut seen = std::collections::HashSet::new();
+            let source = audio(m);
+            for index in videos(m) {
+                let f = &m.formats[index];
+                if f.is_video_only() && source.is_none() {
+                    continue;
+                }
+                let [resolution, fps, container, codec, size] = columns(source, f);
+                let text = format!("{resolution} · {fps}\n{container} · {codec} · {size}");
+                if !seen.insert(text.clone()) {
+                    continue;
+                }
+                indices.push(index);
+                rows.push(gtk::glib::BoxedAnyObject::new(Quality {
+                    index,
+                    text,
+                    tip: format!("{} · #{}", f.vcodec.as_deref().unwrap_or("—"), f.format_id),
+                }));
+            }
+        }
+        self.indices.replace(indices);
+        self.qualities.splice(0, self.qualities.n_items(), &rows);
         self.item.replace(item);
         self.render()
     }
@@ -185,6 +225,18 @@ impl Selector {
             Selection::Audio(f) => f.label().into(),
         };
         self.row.set_subtitle(&name);
+        let current = if selection == Selection::Auto {
+            tr.get(K::Best)
+        } else {
+            &name
+        };
+        self.current.set_text(&format!("✓  {current}"));
+        self.current.set_tooltip_text(Some(current));
+        for (choice, button, check) in self.checks.borrow().iter() {
+            let active = *choice == selection;
+            check.set_opacity(if active { 1. } else { 0. });
+            button.update_state(&[gtk::accessible::State::Selected(Some(active))]);
+        }
         self.menu
             .set_tooltip_text(Some(&format!("{} · {name}", tr.get(K::Mode))));
         let Some(m) = item.as_ref() else {
@@ -219,7 +271,7 @@ impl Selector {
                 format.map_or_else(
                     || "—".into(),
                     |f| {
-                        columns(m, f)
+                        columns(audio(m), f)
                             .map(|part| part.replace(' ', "\u{a0}"))
                             .join(" · ")
                     },
@@ -229,46 +281,35 @@ impl Selector {
         self.summary.set_tooltip_text(Some(tr.get(K::Estimate)));
         self.summary.set_text(&details)
     }
-    fn populate(self: &Rc<Self>, pop: &gtk::Popover) {
-        let tr = self.tr.get();
-        let (width, height) = self
-            .row
-            .root()
-            .and_downcast::<gtk::Window>()
-            .map_or((360, 480), |w| (w.width(), w.height()));
-        let narrow = width < 640;
+    fn setup(self: &Rc<Self>, pop: &gtk::Popover, lang: &Language) {
         let stack = gtk::Stack::builder()
-            .transition_type(gtk::StackTransitionType::SlideLeftRight)
             .vhomogeneous(false)
+            .hhomogeneous(false)
             .build();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        root.set_width_request(230);
         stack.add_named(&root, Some("root"));
-        for (key, page, selected) in [
-            (
-                K::Video,
-                "video",
-                !matches!(self.selected.get(), Selection::Audio(_)),
-            ),
-            (
-                K::AudioOnly,
-                "audio",
-                matches!(self.selected.get(), Selection::Audio(_)),
-            ),
-        ] {
+        let video = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let audio = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        audio.set_width_request(230);
+        for (key, page, list) in [(K::Video, "video", &video), (K::Audio, "audio", &audio)] {
             let button = gtk::Button::builder().css_classes(["flat"]).build();
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let check = gtk::Image::from_icon_name("object-select-symbolic");
-            check.set_opacity(if selected { 1. } else { 0. });
-            line.append(&check);
-            line.append(
-                &gtk::Label::builder()
-                    .label(tr.get(key))
-                    .xalign(0.)
-                    .hexpand(true)
-                    .build(),
-            );
+            let title = gtk::Label::builder().xalign(0.).hexpand(true).build();
+            lang.text(&title, "label", key);
+            line.append(&title);
             line.append(&gtk::Image::from_icon_name("go-next-symbolic"));
             button.set_child(Some(&line));
+            root.append(&button);
+            stack.add_named(list, Some(page));
+            let back = gtk::Button::builder().css_classes(["flat"]).build();
+            lang.text(&back, "tooltip-text", K::Back);
+            let bar = adw::ButtonContent::builder()
+                .icon_name("go-previous-symbolic")
+                .build();
+            lang.text(&bar, "label", key);
+            back.set_child(Some(&bar));
+            list.append(&back);
             let weak = stack.downgrade();
             button.connect_clicked(move |_| {
                 if let Some(stack) = weak.upgrade() {
@@ -276,114 +317,128 @@ impl Selector {
                     stack.child_focus(gtk::DirectionType::TabForward);
                 }
             });
-            button.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
-            root.append(&button);
-        }
-        let subpage = |page: &str, key| {
-            let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            let back = gtk::Button::builder()
-                .css_classes(["flat"])
-                .tooltip_text(tr.get(K::Back))
-                .build();
-            let bar = adw::ButtonContent::builder()
-                .icon_name("go-previous-symbolic")
-                .label(tr.get(key))
-                .build();
-            back.set_child(Some(&bar));
             let weak = stack.downgrade();
+            let opener = button.downgrade();
             back.connect_clicked(move |_| {
                 if let Some(stack) = weak.upgrade() {
                     stack.set_visible_child_name("root");
-                    stack.child_focus(gtk::DirectionType::TabForward);
+                    if let Some(button) = opener.upgrade() {
+                        button.grab_focus();
+                    }
                 }
             });
-            list.append(&back);
-            stack.add_named(&list, Some(page));
-            list
-        };
-        let video = subpage("video", K::Video);
-        let audio = subpage("audio", K::AudioOnly);
-        let groups: [gtk::SizeGroup; 5] =
-            std::array::from_fn(|_| gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal));
-        let add = |choice: Selection, values: &[String], tip: Option<String>| {
+        }
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        root.append(&self.current);
+        let add = |list: &gtk::Box, choice: Selection, text: &str| {
             let button = gtk::Button::builder().css_classes(["flat"]).build();
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let check = gtk::Image::from_icon_name("object-select-symbolic");
-            check.set_opacity(if self.selected.get() == choice {
-                1.
-            } else {
-                0.
-            });
             line.append(&check);
-            let grid = gtk::Grid::builder()
-                .column_spacing(10)
-                .row_spacing(3)
-                .hexpand(true)
-                .build();
-            for (i, v) in values.iter().enumerate() {
-                let label = gtk::Label::builder()
-                    .label(v)
-                    .xalign(if i == 4 { 1. } else { 0. })
-                    .hexpand(!narrow || i == 0)
-                    .build();
-                if values.len() > 1 {
-                    if narrow {
-                        label.add_css_class("caption")
-                    }
-                    groups[i].add_widget(&label);
-                }
-                let (x, y) = if narrow && i >= 2 { (i - 2, 1) } else { (i, 0) };
-                grid.attach(&label, x as i32, y, 1, 1)
-            }
-            line.append(&grid);
+            let label = gtk::Label::new(Some(text));
+            line.append(&label);
             button.set_child(Some(&line));
-            button.set_tooltip_text(tip.as_deref());
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
                 if let Some(s) = weak.upgrade() {
-                    s.selected.set(choice);
-                    s.render();
-                    s.menu.popdown();
+                    s.commit(choice)
                 }
             });
-            button.update_state(&[gtk::accessible::State::Selected(Some(
-                self.selected.get() == choice,
-            ))]);
-            if matches!(choice, Selection::Audio(_)) {
-                audio.append(&button)
-            } else {
-                video.append(&button)
-            }
+            list.append(&button);
+            self.checks.borrow_mut().push((choice, button, check));
+            label
         };
-        let item = self.item.borrow();
-        add(Selection::Auto, &[tr.get(K::Best).into()], None);
-        if let Some(m) = item.as_ref() {
-            for i in videos(m) {
-                let f = &m.formats[i];
-                add(
-                    Selection::Video(i),
-                    &columns(m, f),
-                    Some(format!(
-                        "{} · #{} · {}",
-                        f.vcodec.as_deref().unwrap_or("—"),
-                        f.format_id,
-                        tr.get(K::Estimate)
-                    )),
-                );
-            }
-        }
-
+        lang.text(&add(&video, Selection::Auto, ""), "label", K::Best);
         for f in AUDIO {
-            add(Selection::Audio(f), &[f.label().into()], None)
+            add(&audio, Selection::Audio(f), f.label());
         }
+        let factory = gtk::SignalListItemFactory::new();
+        let weak = Rc::downgrade(self);
+        factory.connect_bind(move |_, obj| {
+            let Some(s) = weak.upgrade() else { return };
+            let row = obj.downcast_ref::<gtk::ListItem>().unwrap();
+            let data = row
+                .item()
+                .and_downcast::<gtk::glib::BoxedAnyObject>()
+                .unwrap();
+            let quality = data.borrow::<Quality>();
+            let selected = s.selected.get() == Selection::Video(quality.index);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let check = gtk::Image::from_icon_name("object-select-symbolic");
+            check.set_opacity(if selected { 1. } else { 0. });
+            line.append(&check);
+            let label = gtk::Label::builder()
+                .label(&quality.text)
+                .xalign(0.)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .margin_top(5)
+                .margin_bottom(5)
+                .build();
+            line.append(&label);
+            line.set_tooltip_text(Some(&format!(
+                "{} · {}",
+                quality.tip,
+                s.tr.get().get(K::Estimate)
+            )));
+            line.update_state(&[gtk::accessible::State::Selected(Some(selected))]);
+            row.set_child(Some(&line));
+        });
+        let list = gtk::ListView::builder()
+            .model(&gtk::NoSelection::new(Some(self.qualities.clone())))
+            .factory(&factory)
+            .single_click_activate(true)
+            .build();
+        let weak = Rc::downgrade(self);
+        list.connect_activate(move |_, pos| {
+            if let Some(s) = weak.upgrade()
+                && let Some(data) = s
+                    .qualities
+                    .item(pos)
+                    .and_downcast::<gtk::glib::BoxedAnyObject>()
+            {
+                let index = data.borrow::<Quality>().index;
+                s.commit(Selection::Video(index));
+            }
+        });
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .width_request((width - 64).clamp(260, 560))
-            .max_content_height((height - 212).clamp(190, 385))
             .propagate_natural_height(true)
-            .child(&stack)
+            .max_content_height(280)
+            .child(&list)
             .build();
-        pop.set_child(Some(&scroll));
+        video.append(&scroll);
+        pop.set_child(Some(&stack));
+        pop.connect_show(move |pop| {
+            stack.set_visible_child_name("root");
+            let (width, height) = pop
+                .root()
+                .and_downcast::<gtk::Window>()
+                .map_or((360, 480), |w| (w.width(), w.height()));
+            video.set_width_request((width - 80).clamp(220, 350));
+            scroll.set_max_content_height((height - 260).clamp(110, 300));
+            scroll.vadjustment().set_value(0.);
+        });
+    }
+    fn commit(&self, choice: Selection) {
+        self.menu.popdown();
+        let previous = self.selected.replace(choice);
+        self.render();
+        // Only the two check marks can have changed.
+        for selected in [previous, choice] {
+            if let Selection::Video(index) = selected
+                && let Some(pos) = self.indices.borrow().iter().position(|&i| i == index)
+            {
+                // GTK reuses the existing binding when item identity is unchanged.
+                let old = self
+                    .qualities
+                    .item(pos as u32)
+                    .and_downcast::<gtk::glib::BoxedAnyObject>()
+                    .unwrap();
+                let replacement = gtk::glib::BoxedAnyObject::new(old.borrow::<Quality>().clone());
+                self.qualities.splice(pos as u32, 1, &[replacement]);
+            }
+        }
     }
 }
 
@@ -415,11 +470,152 @@ fn choices_match_source_and_merge_behavior() {
         ],
     };
     assert_eq!(videos(&item), [3, 1, 2]);
-    let split = columns(&item, best(&item).unwrap());
+    let split = columns(audio(&item), best(&item).unwrap());
     assert_eq!(split, ["1080p", "60 fps", "MKV", "H.264", "2.0 KiB"]);
-    let combined = columns(&item, &item.formats[2]);
+    let combined = columns(audio(&item), &item.formats[2]);
     assert_eq!(combined[2], "MP4");
     assert_eq!(combined[4], "1.0 KiB");
     item.formats[0].filesize_bytes = None;
-    assert_eq!(columns(&item, &item.formats[1])[4], "—");
+    assert_eq!(columns(audio(&item), &item.formats[1])[4], "—");
+}
+
+#[cfg(test)]
+mod integration {
+    use super::*;
+    use gtk::glib;
+    use std::time::{Duration, Instant};
+
+    fn settle(ms: u64) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(ms) {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn paint(pop: &gtk::Popover, activate: impl FnOnce()) {
+        let start = Instant::now();
+        activate();
+        let sync = start.elapsed();
+        let clock = pop.frame_clock().unwrap();
+        let done = Rc::new(Cell::new(false));
+        let flag = done.clone();
+        let handler = clock.connect_after_paint(move |_| flag.set(true));
+        while !done.get() {
+            assert!(start.elapsed() < Duration::from_secs(4));
+            glib::MainContext::default().iteration(false);
+        }
+        eprintln!("sync {sync:?}, paint {:?}", start.elapsed());
+        clock.disconnect(handler);
+        settle(250);
+    }
+
+    #[test]
+    #[ignore = "requires GTK display"]
+    fn selector_navigation() {
+        // GTK may already be initialized on the thread running the queue test.
+        if std::env::var_os("SIPHON_SELECTOR_CHILD").is_none() {
+            assert!(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        "formats::integration::selector_navigation",
+                        "--nocapture"
+                    ])
+                    .env("SIPHON_SELECTOR_CHILD", "1")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        adw::init().unwrap();
+        let group = adw::PreferencesGroup::new();
+        let lang = Language::new(Translator::new(Locale::En));
+        let selector = Selector::new(&group, &lang, &AppConfig::default());
+        let window = gtk::Window::builder()
+            .default_width(700)
+            .default_height(680)
+            .child(&group)
+            .build();
+        window.present();
+        settle(300);
+        let item = MediaItem {
+            id: "x".into(),
+            url: String::new(),
+            title: "Title".into(),
+            platform: None,
+            uploader: None,
+            duration_secs: None,
+            thumbnail_url: None,
+            formats: (0..500)
+                .map(|i| FormatOption {
+                    format_id: i.to_string(),
+                    ext: "mp4".into(),
+                    resolution: Some(format!("{}p", i + 360)),
+                    fps: Some(60.),
+                    vcodec: Some("avc1".into()),
+                    acodec: Some("aac".into()),
+                    filesize_bytes: Some(1048576),
+                    note: None,
+                })
+                .collect(),
+        };
+        let start = Instant::now();
+        selector.update(Some(item));
+        eprintln!("update {:?}", start.elapsed());
+        settle(300);
+        let pop = selector.menu.popover().unwrap();
+        for _ in 0..4 {
+            paint(&pop, || selector.menu.popup());
+            let stack = crate::smoke::find::<gtk::Stack>(pop.upcast_ref(), &|s| {
+                s.child_by_name("video").is_some()
+            })
+            .unwrap();
+            assert_eq!(stack.visible_child_name().as_deref(), Some("root"));
+            let video = stack
+                .child_by_name("root")
+                .unwrap()
+                .first_child()
+                .unwrap()
+                .downcast::<gtk::Button>()
+                .unwrap();
+            paint(&pop, || video.emit_clicked());
+            assert_eq!(selector.selected.get(), Selection::Auto);
+            selector.menu.popdown();
+            settle(250);
+        }
+        selector.menu.popup();
+        let list = crate::smoke::find::<gtk::ListView>(pop.upcast_ref(), &|_| true).unwrap();
+        list.emit_by_name::<()>("activate", &[&3u32]);
+        assert_eq!(selector.request().0.as_deref(), Some("496"));
+        assert!(selector.summary.text().contains("856p"));
+        selector.menu.popup();
+        crate::smoke::click_label(
+            &crate::smoke::find::<gtk::Stack>(pop.upcast_ref(), &|s| {
+                s.child_by_name("root").is_some()
+            })
+            .unwrap()
+            .visible_child()
+            .unwrap(),
+            "Video",
+        );
+        settle(200);
+        let marked = crate::smoke::find::<gtk::Image>(list.upcast_ref(), &|image| {
+            image.icon_name().as_deref() == Some("object-select-symbolic") && image.opacity() > 0.
+        });
+        assert!(marked.is_some());
+        selector.update(None);
+        assert_eq!(selector.request(), (None, None));
+        assert_eq!(selector.selected.get(), Selection::Auto);
+        assert_eq!(selector.qualities.n_items(), 0);
+        selector.menu.popup();
+        crate::smoke::click_label(pop.upcast_ref(), "Audio");
+        assert_eq!(selector.selected.get(), Selection::Auto);
+        crate::smoke::click_label(pop.upcast_ref(), "FLAC");
+        assert_eq!(selector.selected.get(), Selection::Audio(AudioFormat::Flac));
+        assert_eq!(selector.summary.text(), "FLAC");
+        window.close();
+    }
 }

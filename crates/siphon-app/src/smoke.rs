@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn find<T: IsA<gtk::Widget>>(root: &gtk::Widget, predicate: &impl Fn(&T) -> bool) -> Option<T> {
+pub(crate) fn find<T: IsA<gtk::Widget>>(
+    root: &gtk::Widget,
+    predicate: &impl Fn(&T) -> bool,
+) -> Option<T> {
     if let Ok(w) = root.clone().downcast::<T>()
         && predicate(&w)
     {
@@ -70,7 +73,21 @@ fn bilingual_queue() {
         stack.set_visible_child_name("tools");
         let local = stack.visible_child().unwrap();
         let input = find(&local, &|e: &adw::EntryRow| e.title() == tr.get(K::Input)).unwrap();
+        let edit = find::<gtk::ToggleButton>(&local, &|b| {
+            b.tooltip_text().as_deref() == Some(tr.get(K::EditPath))
+        })
+        .unwrap();
+        assert!(!input.is_visible());
+        edit.emit_clicked();
+        assert!(input.is_visible());
         input.set_text(source.to_str().unwrap());
+        edit.emit_clicked();
+        assert!(!input.is_visible());
+        assert!(
+            find::<gtk::Label>(&local, &|l| l.text() == "sample.wav"
+                && l.tooltip_text().as_deref() == source.to_str())
+            .is_some()
+        );
         let add = button(&local, tr.get(K::Add));
         click_label(&local, tr.get(K::Probe));
         wait_until(|| add.is_sensitive());
@@ -78,6 +95,22 @@ fn bilingual_queue() {
             find::<adw::ComboRow>(&local, &|r| r.title() == tr.get(K::Track) && r.is_visible())
                 .is_some()
         );
+        let titles = [K::Input, K::Format, K::Filename, K::Destination, K::Track];
+        let rows = titles.map(|key| {
+            find::<adw::PreferencesRow>(&local, &|r| r.title() == tr.get(key) && r.is_visible())
+                .unwrap()
+        });
+        assert_eq!(
+            rows[2].title(),
+            if locale == Locale::En {
+                "Output name"
+            } else {
+                "输出文件名"
+            }
+        );
+        wait_until(|| rows.iter().all(|r| r.height() > 0));
+        let y = rows.map(|r| r.compute_bounds(&local).unwrap().y());
+        assert!(y.windows(2).all(|pair| pair[0] < pair[1]), "{y:?}");
         add.emit_clicked();
         add.emit_clicked();
         input.set_text("");
@@ -153,7 +186,21 @@ fn bilingual_queue() {
         assert_eq!(dialog.title(), tr.get(K::Preferences));
         dialog.close();
         wait_until(|| window.visible_dialog().is_none());
+        let edit = find::<gtk::ToggleButton>(&local, &|b| {
+            b.tooltip_text().as_deref() == Some(tr.get(K::EditPath))
+        })
+        .unwrap();
+        assert!(!input.is_visible());
+        edit.emit_clicked();
+        assert!(input.is_visible());
         input.set_text(source.to_str().unwrap());
+        edit.emit_clicked();
+        assert!(!input.is_visible());
+        assert!(
+            find::<gtk::Label>(&local, &|l| l.text() == "sample.wav"
+                && l.tooltip_text().as_deref() == source.to_str())
+            .is_some()
+        );
         click_label(&local, tr.get(K::Probe));
         wait_until(|| add.is_sensitive());
         assert!(
@@ -190,6 +237,7 @@ fn live_preferences() {
                     "--nocapture"
                 ])
                 .env("SIPHON_TEST_CHILD", dir.path())
+                .env("HOME", dir.path())
                 .env("GTK_A11Y", "test")
                 .env("XDG_CONFIG_HOME", dir.path())
                 .env("XDG_DATA_HOME", dir.path())
@@ -202,7 +250,7 @@ fn live_preferences() {
         return;
     }
     use std::{fs, os::unix::fs::PermissionsExt};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(glib::home_dir()).unwrap();
     let jar = dir.path().join("private.txt");
     fs::write(&jar, "test").unwrap();
     let config = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
@@ -219,7 +267,7 @@ fn live_preferences() {
         r#"#!/bin/sh
 echo "$*" >> "$XDG_CONFIG_HOME/args"
 case "$*" in
-  *--dump-single-json*) echo '{"id":"test","title":"Sample","formats":[{"format_id":"42","ext":"mp4","vcodec":"h264","height":720}]}' ;;
+  *--dump-single-json*) echo '{"id":"test","title":"Sample","formats":[{"format_id":"42","ext":"mp4","vcodec":"h264","acodec":"aac","height":720}]}' ;;
   *) exit 1 ;;
 esac
 "#,
@@ -276,6 +324,12 @@ esac
     };
     let dialog = preferences();
     let prefs = dialog.upcast_ref();
+    for group in [&download, prefs] {
+        let folder = entry(group, en.get(K::Destination));
+        assert!(folder.text().starts_with("~/"));
+        assert_eq!(crate::flow::output_dir(&folder), dir.path());
+    }
+    entry(prefs, en.get(K::Destination)).set_text("~");
     let language = combo(prefs, en.get(K::Language));
     let cookies = entry(prefs, en.get(K::Cookies));
     cookies.set_text(jar.to_str().unwrap());
@@ -311,6 +365,7 @@ esac
         siphon_core::config::load().locale_override,
         Some(Locale::ZhCn)
     );
+    assert_eq!(siphon_core::config::load().output_dir, glib::home_dir());
     let json = fs::read_to_string(config.join("siphon/preferences.json")).unwrap();
     assert!(!json.contains("private.txt") && !json.contains("proxy.invalid"));
     assert!(!browser.is_sensitive());
@@ -327,7 +382,7 @@ esac
         find::<gtk::Stack>(pop.upcast_ref(), &|s| s.child_by_name("root").is_some()).unwrap();
     let root_menu = levels.visible_child().unwrap();
     assert!(find::<gtk::Label>(&root_menu, &|l| l.text() == "MP3").is_none());
-    click_label(&root_menu, zh.get(K::AudioOnly));
+    click_label(&root_menu, zh.get(K::Audio));
     assert_eq!(levels.visible_child_name().as_deref(), Some("audio"));
     for name in ["MP3", "M4A (AAC)", "FLAC", "Opus"] {
         assert!(find(pop.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some());
@@ -358,12 +413,9 @@ esac
     wait_until(|| pop.width() > 0);
     assert!(pop.width() <= window.width());
     click_label(pop.upcast_ref(), zh.get(K::Video));
-    let option = find(pop.upcast_ref(), &|l: &gtk::Label| l.text() == "720p").unwrap();
-    option
-        .ancestor(gtk::Button::static_type())
-        .and_downcast::<gtk::Button>()
-        .unwrap()
-        .emit_clicked();
+    let list = find::<gtk::ListView>(pop.upcast_ref(), &|_| true).unwrap();
+    assert_eq!(list.model().unwrap().n_items(), 1);
+    list.emit_by_name::<()>("activate", &[&0u32]);
     let add = button(&download, zh.get(K::Add));
     add.emit_clicked();
     add.emit_clicked();
@@ -394,7 +446,7 @@ esac
     assert!(find(&download, &|l: &gtk::Label| l.text() == zh.get(K::Retry)).is_some());
     window.close();
 }
-fn click_label(root: &gtk::Widget, text: &str) {
+pub(crate) fn click_label(root: &gtk::Widget, text: &str) {
     find::<gtk::Label>(root, &|l| l.text() == text)
         .unwrap()
         .ancestor(gtk::Button::static_type())
