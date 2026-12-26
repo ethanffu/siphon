@@ -1,4 +1,5 @@
 //! Media forms and independent analysis. Only plain data crosses the GTK thread boundary.
+use crate::language::{Feedback, Language, Message};
 use gtk4::{self as gtk, gio, glib};
 use libadwaita::{self as adw, prelude::*};
 use siphon_core::{
@@ -92,15 +93,16 @@ impl Job {
     }
 }
 
-pub fn entry(group: &adw::PreferencesGroup, tr: Translator, key: K) -> adw::EntryRow {
-    let row = adw::EntryRow::builder().title(tr.get(key)).build();
+pub fn entry(group: &adw::PreferencesGroup, lang: &Language, key: K) -> adw::EntryRow {
+    let row = adw::EntryRow::new();
+    lang.text(&row, "title", key);
     group.add(&row);
     if matches!(key, K::Destination | K::Cookies | K::Input | K::AudioInput) {
         let button = gtk::Button::builder()
             .icon_name("folder-open-symbolic")
-            .tooltip_text(tr.get(K::Browse))
             .valign(gtk::Align::Center)
             .build();
+        lang.text(&button, "tooltip-text", K::Browse);
         row.add_suffix(&button);
         let weak = row.downgrade();
         button.connect_clicked(move |button| {
@@ -121,13 +123,35 @@ pub fn entry(group: &adw::PreferencesGroup, tr: Translator, key: K) -> adw::Entr
     }
     row
 }
-pub fn choice(group: &adw::PreferencesGroup, title: &str, options: &[&str]) -> adw::ComboRow {
+pub fn choice(
+    group: &adw::PreferencesGroup,
+    lang: &Language,
+    key: K,
+    options: &[&str],
+    translated: &'static [K],
+) -> adw::ComboRow {
     let row = adw::ComboRow::builder()
-        .title(title)
-        .use_subtitle(true)
+        .use_subtitle(key != K::Quality)
         .use_markup(false)
         .model(&gtk::StringList::new(options))
         .build();
+    lang.bind(&row, move |row, tr| {
+        if key == K::Quality {
+            row.upcast_ref::<gtk::Widget>()
+                .update_property(&[gtk::accessible::Property::Label(tr.get(key))]);
+        } else {
+            row.set_title(tr.get(key));
+        }
+        let model = row.model().and_downcast::<gtk::StringList>().unwrap();
+        let _freeze = row.freeze_notify();
+        let selected = row.selected();
+        for (i, k) in translated.iter().enumerate() {
+            if model.string(i as u32).as_deref() != Some(tr.get(*k)) {
+                model.splice(i as u32, 1, &[tr.get(*k)]);
+            }
+        }
+        row.set_selected(selected);
+    });
     group.add(&row);
     row
 }
@@ -192,17 +216,17 @@ pub async fn run(
         .await
         .unwrap_or(Err(SiphonError::InvalidInput(K::Failed)))
 }
-pub fn error(tr: Translator, e: SiphonError) -> String {
+pub fn error(tr: Translator, e: &SiphonError) -> String {
     match e {
         SiphonError::Cancelled => tr.get(K::Stopped).into(),
         SiphonError::AlreadyExists => tr.get(K::Collision).into(),
         SiphonError::InvalidUrl => tr.get(K::BadUrl).into(),
-        SiphonError::InvalidInput(key) => tr.get(key).into(),
+        SiphonError::InvalidInput(key) => tr.get(*key).into(),
         SiphonError::ProcessFailed { tool, hint, .. }
         | SiphonError::ParseError {
             tool,
             details: hint,
-        } => format!("{tool} · {}", tr.get(hint)),
+        } => format!("{tool} · {}", tr.get(*hint)),
         SiphonError::MissingDependency { tool } => {
             format!("{tool} · {}", tr.get(K::DependencyMissing))
         }
@@ -211,28 +235,38 @@ pub fn error(tr: Translator, e: SiphonError) -> String {
 }
 pub fn populate(
     page: &adw::PreferencesPage,
-    tr: Translator,
     session: Rc<crate::session::Session>,
     defaults: &AppConfig,
     local: bool,
 ) {
-    let group = adw::PreferencesGroup::builder()
-        .title(tr.get(if local { K::Local } else { K::DownloadTitle }))
-        .build();
-    if !local {
-        group.set_description(Some(tr.get(K::DownloadDescription)));
+    let manager = session.clone();
+    let lang = &manager.lang;
+    let tr = lang.current();
+    let group = adw::PreferencesGroup::new();
+    if local {
+        lang.text(&group, "title", K::Local);
     }
     page.add(&group);
-    let input = entry(&group, tr, if local { K::Input } else { K::UrlEntryTitle });
+    let input = entry(
+        &group,
+        lang,
+        if local { K::Input } else { K::UrlEntryTitle },
+    );
     let mut modes = AUDIO.map(|f| f.label()).to_vec();
     modes.insert(0, tr.get(if local { K::Mux } else { K::Video }));
-    let mode = choice(&group, tr.get(K::Mode), &modes);
+    let mode = choice(
+        &group,
+        lang,
+        K::Mode,
+        &modes,
+        if local { &[K::Mux] } else { &[K::Video] },
+    );
     let quality = Quality {
-        row: choice(&group, tr.get(K::Quality), &[tr.get(K::Best)]),
+        row: choice(&group, lang, K::Quality, &[tr.get(K::Best)], &[K::Best]),
         ids: Default::default(),
         title: Default::default(),
     };
-    let audio = entry(&group, tr, K::AudioInput);
+    let audio = entry(&group, lang, K::AudioInput);
     audio.set_visible(false);
     quality.row.set_visible(!local);
 
@@ -245,11 +279,13 @@ pub fn populate(
     if local || defaults.default_mode == DownloadMode::AudioExtract {
         mode.set_selected(audio_index(defaults) + 1);
     }
-    let folder = entry(&group, tr, K::Destination);
+    let folder = entry(&group, lang, K::Destination);
     folder.set_text(&defaults.output_dir.to_string_lossy());
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let start = gtk::Button::with_label(tr.get(K::Add));
+    actions.set_margin_top(12);
+    let start = gtk::Button::new();
+    lang.text(&start, "label", K::Add);
     start.add_css_class("suggested-action");
     start.set_hexpand(true);
 
@@ -266,25 +302,23 @@ pub fn populate(
     } else {
         let mut browsers = vec![tr.get(K::Off)];
         browsers.extend(BROWSERS);
-        let browser = choice(&group, tr.get(K::Browser), &browsers);
-        let cookies = entry(&group, tr, K::Cookies);
-        let proxy = adw::PasswordEntryRow::builder()
-            .title(tr.get(K::Proxy))
-            .build();
-        group.add(&proxy);
+        let browser = choice(&group, lang, K::Browser, &browsers, &[K::Off]);
+        session.browser.set(Some(&browser));
+        session.sync_browser();
+        let source = session.clone();
         let config = move || AppConfig {
             output_dir: folder.text().as_str().into(),
             cookies_from_browser: browser
                 .selected()
                 .checked_sub(1)
                 .map(|i| BROWSERS[i as usize].into()),
-            cookies_file: (!cookies.text().is_empty()).then(|| cookies.text().as_str().into()),
-            proxy_url: (!proxy.text().is_empty()).then(|| proxy.text().to_string()),
-            ..Default::default()
+            ..source.settings.borrow().clone()
         };
         let reset = quality.clone();
-        input.connect_changed(move |_| reset.update(tr, None));
-        let probe = gtk::Button::with_label(tr.get(K::Probe));
+        let source = session.clone();
+        input.connect_changed(move |_| reset.update(source.lang.current(), None));
+        let probe = gtk::Button::new();
+        lang.text(&probe, "label", K::Probe);
         actions.append(&probe);
         let feedback = adw::PreferencesGroup::new();
         page.add(&feedback);
@@ -294,9 +328,11 @@ pub fn populate(
             .selectable(true)
             .build();
         feedback.add(&label);
+        let label = Feedback::new(lang, label, Message::Literal(String::new()));
         let result_label = label.clone();
-        input.connect_changed(move |_| result_label.set_text(""));
-        let cancel = gtk::Button::with_label(tr.get(K::Cancel));
+        input.connect_changed(move |_| result_label.set(tr, Message::Literal(String::new())));
+        let cancel = gtk::Button::new();
+        lang.text(&cancel, "label", K::Cancel);
         cancel.set_visible(false);
         feedback.add(&cancel);
         let manager = session.clone();
@@ -310,7 +346,7 @@ pub fn populate(
             let Some(group) = weak.upgrade() else { return };
             let token = manager.begin_probe();
             group.set_sensitive(false);
-            label.set_text(tr.get(K::Working));
+            label.set(manager.lang.current(), Message::Key(K::Working));
             cancel.set_visible(true);
             let job = Job::Probe(url.text().trim().into(), settings());
             let (manager, formats, label, cancel) = (
@@ -320,12 +356,14 @@ pub fn populate(
                 cancel.clone(),
             );
             glib::spawn_future_local(async move {
-                match run(job, token, |_| {}).await {
+                let result = run(job, token, |_| {}).await;
+                let tr = manager.lang.current();
+                match result {
                     Ok(Outcome::Analyzed(item)) => {
-                        label.set_text(&item.title);
+                        label.set(tr, Message::Literal(item.title.clone()));
                         formats.update(tr, Some(item));
                     }
-                    Err(e) => label.set_text(&error(tr, e)),
+                    Err(e) => label.set(tr, Message::Error(e)),
                     _ => unreachable!(),
                 }
                 group.set_sensitive(true);

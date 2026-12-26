@@ -16,7 +16,7 @@ fn missing() -> Vec<&'static str> {
         .collect()
 }
 
-pub fn offer(window: &adw::ApplicationWindow, tr: Translator, mut refresh: impl FnMut() + 'static) {
+pub fn offer(window: &adw::ApplicationWindow, tr: Translator) {
     let Some(root) = env::var_os("APPDIR").map(PathBuf::from) else {
         return;
     };
@@ -81,7 +81,7 @@ pub fn offer(window: &adw::ApplicationWindow, tr: Translator, mut refresh: impl 
             progress.present(Some(&window));
             let _ = child.wait_check_future().await;
             progress.force_close();
-            refresh();
+
             if cancelled.get() {
                 break;
             }

@@ -1,5 +1,6 @@
 //! GTK-side queue driver. Only owned job data and cancellation cross threads.
 use crate::flow::{self, Job, Outcome};
+use crate::language::{Feedback, Language, Message};
 use gtk4::{self as gtk, gio, glib};
 use libadwaita::{self as adw, prelude::*};
 use siphon_core::{
@@ -16,13 +17,21 @@ use std::{
 #[derive(Clone)]
 struct Row {
     container: gtk::Box,
-    status: gtk::Label,
+    status: Feedback,
+    action_key: Rc<Cell<K>>,
     progress: gtk::ProgressBar,
     action: gtk::Button,
 }
+impl Row {
+    fn set_action(&self, tr: Translator, key: K) {
+        self.action_key.set(key);
+        self.action.set_label(tr.get(key));
+    }
+}
 pub struct Session {
     pub settings: RefCell<AppConfig>,
-    tr: Translator,
+    pub lang: Language,
+    pub browser: glib::WeakRef<adw::ComboRow>,
     queue: RefCell<Queue<Job>>,
     rows: RefCell<HashMap<Id, Row>>,
     list: gtk::Box,
@@ -43,8 +52,6 @@ impl Session {
         let view = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let empty = adw::StatusPage::builder()
             .icon_name("view-list-symbolic")
-            .title(tr.get(K::QueueTitle))
-            .description(tr.get(K::QueueEmptyDescription))
             .vexpand(true)
             .build();
         view.append(&empty);
@@ -66,7 +73,6 @@ impl Session {
             .sync_create()
             .build();
         let clear = gtk::Button::builder()
-            .label(tr.get(K::Clear))
             .halign(gtk::Align::Center)
             .margin_bottom(12)
             .visible(false)
@@ -79,7 +85,8 @@ impl Session {
             "view-list-symbolic",
         );
         let session = Rc::new(Self {
-            tr,
+            lang: Language::new(tr),
+            browser: Default::default(),
             queue: RefCell::new(Queue::new(c.max_concurrent_downloads)),
             settings: RefCell::new(c),
             rows: Default::default(),
@@ -91,6 +98,12 @@ impl Session {
             probe: Default::default(),
             closing: Cell::new(false),
         });
+        session.lang.text(&session.empty, "title", K::QueueTitle);
+        session
+            .lang
+            .text(&session.empty, "description", K::QueueEmptyDescription);
+        session.lang.text(&session.clear, "label", K::Clear);
+        session.lang.text(&session.page, "title", K::TabQueue);
         let weak = Rc::downgrade(&session);
         session.clear.connect_clicked(move |_| {
             if let Some(s) = weak.upgrade() {
@@ -107,11 +120,21 @@ impl Session {
         });
         session
     }
+    pub fn sync_browser(&self) {
+        if let Some(browser) = self.browser.upgrade() {
+            let enabled = self.settings.borrow().cookies_file.is_none();
+            if !enabled {
+                browser.set_selected(0);
+            }
+            browser.set_sensitive(enabled);
+        }
+    }
     pub fn apply(self: &Rc<Self>, settings: AppConfig) {
         self.queue
             .borrow_mut()
             .set_limit(settings.max_concurrent_downloads);
         self.settings.replace(settings);
+        self.sync_browser();
         self.drive()
     }
     pub fn begin_probe(&self) -> Cancellation {
@@ -134,30 +157,28 @@ impl Session {
         }
     }
     pub fn submit(self: &Rc<Self>, job: Job) {
-        let tr = self.tr;
-        let title = match &job {
-            Job::Download(r, title) => format!(
-                "{} · {}",
-                title.as_deref().unwrap_or(tr.get(K::TabDownload)),
-                if r.mode == DownloadMode::Video {
-                    tr.get(K::Video)
-                } else {
-                    r.audio_format.label()
-                }
+        let tr = self.lang.current();
+        let (title, audio_format, mode) = match &job {
+            Job::Download(r, title) => (
+                title.clone(),
+                (r.mode == DownloadMode::AudioExtract).then_some(r.audio_format),
+                K::Video,
             ),
             Job::Local {
                 input,
                 audio,
                 format,
                 ..
-            } => format!(
-                "{} · {}",
-                input.file_name().unwrap_or_default().to_string_lossy(),
-                if audio.is_some() {
-                    tr.get(K::Mux)
-                } else {
-                    format.label()
-                }
+            } => (
+                Some(
+                    input
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                audio.is_none().then_some(*format),
+                K::Mux,
             ),
             Job::Probe(..) => unreachable!(),
         };
@@ -169,19 +190,30 @@ impl Session {
         header.set_margin_start(12);
         header.set_margin_end(12);
         let name = gtk::Label::builder()
-            .label(format!("#{id} · {title}"))
-            .tooltip_text(&title)
             .xalign(0.)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .css_classes(["heading"])
             .build();
+        self.lang.bind(&name, move |name, tr| {
+            let title = format!(
+                "{} · {}",
+                title.as_deref().unwrap_or(tr.get(K::TabDownload)),
+                audio_format.map_or(tr.get(mode), |f| f.label())
+            );
+            name.set_text(&format!("#{id} · {title}"));
+            name.set_tooltip_text(Some(&title));
+        });
         header.append(&name);
-        let action = gtk::Button::with_label(tr.get(K::Cancel));
+        let action = gtk::Button::new();
+        let action_key = Rc::new(Cell::new(K::Cancel));
+        let key = action_key.clone();
+        self.lang.bind(&action, move |action, tr| {
+            action.set_label(tr.get(key.get()))
+        });
         header.append(&action);
         container.append(&header);
         let status = gtk::Label::builder()
-            .label(tr.get(K::Pending))
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
             .selectable(true)
@@ -210,7 +242,8 @@ impl Session {
             id,
             Row {
                 container,
-                status,
+                action_key,
+                status: Feedback::new(&self.lang, status, Message::Key(K::Pending)),
                 progress,
                 action,
             },
@@ -220,10 +253,11 @@ impl Session {
     }
     fn toggle(self: &Rc<Self>, id: Id) {
         let row = self.rows.borrow()[&id].clone();
+        let tr = self.lang.current();
         let mut queue = self.queue.borrow_mut();
         if queue.retry(id) {
-            row.status.set_text(self.tr.get(K::Pending));
-            row.action.set_label(self.tr.get(K::Cancel));
+            row.status.set(tr, Message::Key(K::Pending));
+            row.set_action(tr, K::Cancel);
             row.progress.set_fraction(0.);
             if let Some(last) = self.list.last_child()
                 && last != row.container
@@ -234,12 +268,12 @@ impl Session {
             queue.cancel(id);
             match queue.state(id) {
                 Some(State::Stopping) => {
-                    row.status.set_text(self.tr.get(K::Stopping));
+                    row.status.set(tr, Message::Key(K::Stopping));
                     row.action.set_sensitive(false)
                 }
                 Some(State::Cancelled) => {
-                    row.status.set_text(self.tr.get(K::Stopped));
-                    row.action.set_label(self.tr.get(K::Retry))
+                    row.status.set(tr, Message::Key(K::Stopped));
+                    row.set_action(tr, K::Retry)
                 }
                 _ => {}
             }
@@ -252,36 +286,37 @@ impl Session {
             let next = self.queue.borrow_mut().start_next();
             let Some((id, job, token)) = next else { break };
             let row = self.rows.borrow()[&id].clone();
-            let tr = self.tr;
-            row.status.set_text(tr.get(K::Working));
+            let tr = self.lang.current();
+            row.status.set(tr, Message::Key(K::Working));
             let session = self.clone();
             glib::spawn_future_local(async move {
                 let result = flow::run(job, token, |p| {
                     if !row.action.is_sensitive() {
                         return;
                     }
-                    let phase = tr.get(if p.status == TaskStatus::Downloading {
+                    let tr = session.lang.current();
+                    let phase = if p.status == TaskStatus::Downloading {
                         K::Saving
                     } else {
                         K::Processing
-                    });
+                    };
                     if let Some(f) = p.normalized_fraction() {
                         row.progress.set_fraction(f);
-                        row.status.set_text(&format!("{phase} {:.0}%", 100. * f));
+                        row.status.set(tr, Message::Progress(phase, f));
                     } else {
-                        row.status.set_text(phase);
+                        row.status.set(tr, Message::Key(phase));
                         row.progress.pulse()
                     }
                 })
                 .await;
+                let tr = session.lang.current();
                 session.queue.borrow_mut().complete(id, result.is_ok());
                 row.action.set_sensitive(true);
                 match result {
                     Ok(Outcome::Saved(path)) => {
                         row.progress.set_fraction(1.);
-                        row.status
-                            .set_text(&format!("{} · {}", tr.get(K::Saved), path.display()));
-                        row.action.set_label(tr.get(K::Reveal));
+                        row.status.set(tr, Message::Saved(path.clone()));
+                        row.set_action(tr, K::Reveal);
                         let weak = Rc::downgrade(&session);
                         row.action.connect_clicked(move |button| {
                             let parent = button.root().and_downcast::<gtk::Window>();
@@ -294,7 +329,7 @@ impl Session {
                                         if r.is_err()
                                             && let Some(s) = weak.upgrade()
                                         {
-                                            s.toast(tr.get(K::RevealError))
+                                            s.toast(s.lang.current().get(K::RevealError))
                                         }
                                     },
                                 );
@@ -302,12 +337,12 @@ impl Session {
                     }
                     Err(e) => {
                         let text = if session.queue.borrow().state(id) == Some(State::Cancelled) {
-                            tr.get(K::Stopped).into()
+                            Message::Key(K::Stopped)
                         } else {
-                            format!("{} · {}", tr.get(K::Failed), flow::error(tr, e))
+                            Message::Failed(e)
                         };
-                        row.status.set_text(&text);
-                        row.action.set_label(tr.get(K::Retry));
+                        row.status.set(tr, text);
+                        row.set_action(tr, K::Retry);
                     }
                     _ => unreachable!(),
                 }
@@ -337,8 +372,8 @@ impl Session {
     }
     pub fn guard_close(self: &Rc<Self>, window: &adw::ApplicationWindow) {
         let s = self.clone();
-        let tr = self.tr;
         window.connect_close_request(move |window| {
+            let tr = s.lang.current();
             if !s.busy() {
                 return glib::Propagation::Proceed;
             }

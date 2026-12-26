@@ -109,3 +109,171 @@ fn bilingual_queue() {
         wait_until(|| !window.is_visible());
     }
 }
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn live_preferences() {
+    // Isolate config writes, discovery and GTK's main thread from the other tests.
+    if std::env::var_os("SIPHON_TEST_CHILD").is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "smoke::live_preferences",
+                    "--nocapture"
+                ])
+                .env("SIPHON_TEST_CHILD", dir.path())
+                .env("GTK_A11Y", "test")
+                .env("XDG_CONFIG_HOME", dir.path())
+                .env("XDG_DATA_HOME", dir.path())
+                .env("LC_ALL", "C")
+                .env_remove("APPDIR")
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("private.txt");
+    fs::write(&jar, "test").unwrap();
+    let config = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
+    assert_eq!(
+        config.as_os_str(),
+        std::env::var_os("SIPHON_TEST_CHILD").unwrap()
+    );
+    assert!(!config.join("siphon").exists());
+    let bin = config.join("siphon/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let tool = bin.join("yt-dlp");
+    fs::write(
+        &tool,
+        r#"#!/bin/sh
+echo "$*" >> "$XDG_CONFIG_HOME/args"
+case "$*" in
+  *--dump-single-json*) echo '{"id":"test","title":"Sample","formats":[{"format_id":"42","ext":"mp4","vcodec":"h264","height":720}]}' ;;
+  *) exit 1 ;;
+esac
+"#,
+    ).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::copy(&tool, bin.join("ffmpeg")).unwrap();
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .application_id("io.github.ethanffu.Siphon.Test")
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let en = Translator::new(Locale::En);
+    let zh = Translator::new(Locale::ZhCn);
+    let window = crate::window::build_main_window(
+        &app,
+        en,
+        AppConfig {
+            output_dir: dir.path().into(),
+            max_concurrent_downloads: 1,
+            ..Default::default()
+        },
+    );
+    window.present();
+    let root = window.upcast_ref::<gtk::Widget>();
+    let stack = find::<adw::ViewStack>(root, &|_| true).unwrap();
+    let download = stack.visible_child().unwrap();
+    let queue = stack.child_by_name("queue").unwrap();
+    let page = stack.page(&queue);
+    let combo =
+        |w: &gtk::Widget, title: &str| find(w, &|c: &adw::ComboRow| c.title() == title).unwrap();
+    let entry =
+        |w: &gtk::Widget, title: &str| find(w, &|c: &adw::EntryRow| c.title() == title).unwrap();
+    let url = entry(&download, en.get(K::UrlEntryTitle));
+    url.set_text("https://example.invalid/test");
+    let browser = combo(&download, en.get(K::Browser));
+    browser.set_selected(1);
+    let quality = combo(&download, "");
+    assert!(!quality.uses_subtitle());
+    assert!(gtk::test_accessible_has_property(
+        quality.upcast_ref::<gtk::Widget>(),
+        gtk::AccessibleProperty::Label
+    ));
+    assert_eq!(
+        button(&download, en.get(K::Probe))
+            .parent()
+            .unwrap()
+            .margin_top(),
+        12
+    );
+    assert!(find::<adw::PasswordEntryRow>(&download, &|_| true).is_none());
+    let preferences = || {
+        window.lookup_action("preferences").unwrap().activate(None);
+        window.visible_dialog().unwrap()
+    };
+    let dialog = preferences();
+    let prefs = dialog.upcast_ref();
+    let language = combo(prefs, en.get(K::Language));
+    let cookies = entry(prefs, en.get(K::Cookies));
+    cookies.set_text(jar.to_str().unwrap());
+    let proxy = find::<adw::PasswordEntryRow>(prefs, &|_| true).unwrap();
+    proxy.set_text("http://proxy.invalid");
+    language.set_selected(2);
+    assert_eq!(dialog.title(), zh.get(K::Preferences));
+    assert_eq!(proxy.title(), zh.get(K::Proxy));
+    let menu = find::<gtk::MenuButton>(root, &|button| {
+        button.tooltip_text().as_deref() == Some(zh.get(K::Menu))
+    })
+    .unwrap()
+    .menu_model()
+    .unwrap();
+    assert_eq!(
+        menu.item_attribute_value(0, "label", None).unwrap().str(),
+        Some(zh.get(K::Preferences))
+    );
+    assert_eq!(browser.selected(), 1);
+    assert_eq!(url.text(), "https://example.invalid/test");
+    assert_eq!(page.title().as_deref(), Some(zh.get(K::TabQueue)));
+    assert!(
+        find::<adw::PreferencesGroup>(prefs, &|group| group.title()
+            == zh.get(K::DependenciesGroupTitle))
+        .is_some()
+    );
+    language.set_selected(0);
+    assert_eq!(dialog.title(), en.get(K::Preferences));
+    language.set_selected(2);
+    button(prefs, zh.get(K::Apply)).emit_clicked();
+    wait_until(|| window.visible_dialog().is_none());
+    assert_eq!(
+        siphon_core::config::load().locale_override,
+        Some(Locale::ZhCn)
+    );
+    let json = fs::read_to_string(config.join("siphon/preferences.json")).unwrap();
+    assert!(!json.contains("private.txt") && !json.contains("proxy.invalid"));
+    assert!(!browser.is_sensitive());
+    assert_eq!(browser.selected(), 0);
+    button(&download, zh.get(K::Probe)).emit_clicked();
+    wait_until(|| quality.model().unwrap().n_items() == 2);
+    quality.set_selected(1);
+    let add = button(&download, zh.get(K::Add));
+    add.emit_clicked();
+    add.emit_clicked();
+    let preview = preferences();
+    combo(preview.upcast_ref(), zh.get(K::Language)).set_selected(1);
+    assert_eq!(page.badge_number(), 2);
+    assert_eq!(quality.selected(), 1);
+    assert!(find::<gtk::Label>(&download, &|l| l.text() == "Sample").is_some());
+    assert!(find::<gtk::Label>(&queue, &|l| l.text() == en.get(K::Pending)).is_some());
+    assert_eq!(add.label().as_deref(), Some(en.get(K::Add)));
+    wait_until(|| page.badge_number() == 0);
+    assert!(button(&queue, en.get(K::Retry)).is_visible());
+    preview.close();
+    wait_until(|| window.visible_dialog().is_none());
+    assert!(button(&queue, zh.get(K::Retry)).is_visible());
+    let args = fs::read_to_string(config.join("args")).unwrap();
+    assert_eq!(args.lines().count(), 3);
+    assert!(args.lines().all(|line| line.contains("--cookies ")
+        && line.contains("--proxy http://proxy.invalid")
+        && !line.contains("--cookies-from-browser")));
+    assert_eq!(args.matches("-f 42[").count(), 2);
+    window.close();
+}

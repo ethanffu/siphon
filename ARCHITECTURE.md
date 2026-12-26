@@ -39,6 +39,7 @@ siphon/
 │           ├── main.rs        # Entrypoint (`siphon` binary)
 │           ├── app.rs         # AdwApplication lifecycle, theme setup, actions & About dialog
 │           ├── flow.rs        # GTK forms and worker channel bridge
+│           ├── language.rs    # Live window translations and feedback messages
 │           ├── session.rs     # Queue rows, dispatch and close confirmation
 │           ├── preferences.rs # Preferences dialog
 │           └── window.rs      # AdwApplicationWindow, HeaderBar, ViewStack/ViewSwitcher views
@@ -79,7 +80,7 @@ Each window owns a FIFO queue of immutable request snapshots. The GTK driver fil
 
 Each operation runs on a worker thread with a current-thread Tokio runtime. The GLib main loop consumes a bounded channel of progress snapshots and a separate one-shot result. A busy UI can skip intermediate snapshots without losing the final result. A close request during active work opens a confirmation dialog. Confirming cancels all pending entries, workers and the probe. The window stays alive until all results arrive.
 
-Only the output folder, mode, audio format, concurrency and language are persisted. Serde skips cookie and proxy fields on both read and write. The config module writes a private temporary file in the XDG config directory and atomically renames it over preferences.json. Missing or malformed settings use defaults. Invalid output folders fall back to a writable Downloads folder, the home directory or an empty field.
+Only the output folder, mode, audio format, concurrency and language are persisted. Preferences holds the optional cookie file and masked proxy in window memory. A cookie file disables the Download browser selector. Each new probe or queued download snapshots the current options. Serde skips cookie and proxy fields on both read and write. The config module writes a private temporary file in the XDG config directory and atomically renames it over preferences.json. Missing or malformed settings use defaults. Invalid output folders fall back to a writable Downloads folder, the home directory or an empty field.
 
 Both engines accept a per-job `Cancellation` through `with_cancellation`. Each child starts in its own Unix process group with stdin closed and both output pipes drained concurrently. Cancellation kills the group and waits for the direct child. Dropping the running future also signals the group. Tool failures expose an exit code and a localized hint. Raw commands, metadata dumps and stderr are never logged by Siphon.
 
@@ -108,7 +109,7 @@ Siphon relies on `yt-dlp`, `ffmpeg`, and `ffprobe` at runtime. Because packaging
 3. **`$PATH`** (`ToolSource::SystemPath`)
    - Standard system lookup used by native `.deb`, `.rpm`, and `.pkg.tar.zst` installations where the system package manager declares dependencies on `yt-dlp` and `ffmpeg`.
 
-Every candidate is verified to be an existing regular file with Unix executable bits (`mode & 0o111 != 0`). If a required tool is missing, Siphon surfaces a clear localized status report rather than crashing.
+Every candidate is verified to be an existing regular file with Unix executable bits (`mode & 0o111 != 0`). Opening Preferences runs discovery again for the localized Runtime Tools report, including after AppImage setup.
 
 ---
 
@@ -119,7 +120,7 @@ Siphon ships with built-in English (`en_US`) and Simplified Chinese (`zh_CN`) tr
 - **System locale auto-detection**: Evaluates `LC_ALL`, then `LC_MESSAGES`, then `LANG` (standard POSIX precedence).
   - Tags starting with `zh` (e.g., `zh_CN.UTF-8`, `zh_SG`, `zh-Hans`) map to `Locale::ZhCn`.
   - `C`, `POSIX`, `en*`, or unrecognized/unset locales default to `Locale::En`.
-  - `AppConfig::locale_override` allows users to override the UI language inside Preferences.
+  - `AppConfig::locale_override` records the saved language choice. Preferences previews the selection immediately via weak widget bindings. Queue and probe feedback retain their message data so switching languages preserves jobs, form values and format selection. Dismissing an unsaved preview restores the previous language.
 - **AppImage-friendly static catalog**: Translations are compiled directly into the Rust binary via an exhaustive `TextKey` enum and `match` table. This avoids fragile runtime `.mo` locale directory resolution inside relocated AppImages and guarantees at compile time that every English string has a matching Simplified Chinese string.
 - **Desktop integration**: `data/io.github.ethanffu.Siphon.desktop` and `data/io.github.ethanffu.Siphon.metainfo.xml` include `zh_CN` localized names, comments, and descriptions for native launcher/software-center display.
 
