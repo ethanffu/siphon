@@ -11,12 +11,14 @@ fn missing() -> Vec<&'static str> {
     let report = deps::locate_all();
     [ToolKind::YtDlp, ToolKind::Ffmpeg, ToolKind::Ffprobe]
         .into_iter()
+        // The AppImage first-run smoke test verifies the resolved paths after setup.
+        .inspect(|kind| glib::g_debug!("siphon", "Discovery {:?}", report.get(*kind)))
         .filter(|kind| report.get(*kind).is_none())
         .map(|kind| kind.binary_name())
         .collect()
 }
 
-pub fn offer(window: &adw::ApplicationWindow, tr: Translator, mut refresh: impl FnMut() + 'static) {
+pub fn offer(window: &adw::ApplicationWindow, tr: Translator) {
     let Some(root) = env::var_os("APPDIR").map(PathBuf::from) else {
         return;
     };
@@ -81,7 +83,7 @@ pub fn offer(window: &adw::ApplicationWindow, tr: Translator, mut refresh: impl 
             progress.present(Some(&window));
             let _ = child.wait_check_future().await;
             progress.force_close();
-            refresh();
+
             if cancelled.get() {
                 break;
             }

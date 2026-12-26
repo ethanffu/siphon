@@ -5,7 +5,7 @@ use adw::prelude::*;
 use gtk4 as gtk;
 use gtk4::gio;
 use libadwaita as adw;
-use siphon_core::deps::{self, DependencyReport, ResolvedTool, ToolKind, ToolSource};
+
 use siphon_core::i18n::{TextKey, Translator};
 
 use crate::app::{APP_ID, REPOSITORY_URL};
@@ -30,7 +30,7 @@ pub fn build_main_window(
     download_page.set_needs_attention(false);
 
     let audio_view = adw::PreferencesPage::new();
-    stack.add_titled_with_icon(
+    let audio_page = stack.add_titled_with_icon(
         &audio_view,
         Some("audio"),
         tr.get(TextKey::TabAudioExtract),
@@ -38,25 +38,35 @@ pub fn build_main_window(
     );
 
     let session = crate::session::Session::new(&stack, &overlay, tr, defaults.clone());
-    flow::populate(&download_view, tr, session.clone(), &defaults, false);
-    let mut group = add_dependencies(&download_view, tr, &deps::locate_all());
-    flow::populate(&audio_view, tr, session.clone(), &defaults, true);
+    flow::populate(&download_view, session.clone(), &defaults, false);
+    session
+        .lang
+        .text(&download_page, "title", TextKey::TabDownload);
+    session
+        .lang
+        .text(&audio_page, "title", TextKey::TabAudioExtract);
+    flow::populate(&audio_view, session.clone(), &defaults, true);
     let header_switcher = adw::ViewSwitcher::builder()
         .stack(&stack)
         .policy(adw::ViewSwitcherPolicy::Wide)
         .build();
 
     let menu = gio::Menu::new();
-    menu.append(Some(tr.get(TextKey::Preferences)), Some("win.preferences"));
-    menu.append(Some(tr.get(TextKey::MenuAbout)), Some("win.about"));
+    session.lang.bind(&menu, |menu, tr| {
+        menu.remove_all();
+        menu.append(Some(tr.get(TextKey::Preferences)), Some("win.preferences"));
+        menu.append(Some(tr.get(TextKey::MenuAbout)), Some("win.about"));
+    });
 
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .menu_model(&menu)
-        .tooltip_text(tr.get(TextKey::Menu))
         .primary(true)
         .build();
 
+    session
+        .lang
+        .text(&menu_button, "tooltip-text", TextKey::Menu);
     let header_bar = adw::HeaderBar::builder()
         .title_widget(&header_switcher)
         .build();
@@ -95,16 +105,14 @@ pub fn build_main_window(
     breakpoint.add_setter(&header_bar, "title-widget", Some(&header_title.to_value()));
     window.add_breakpoint(breakpoint);
 
-    crate::setup::offer(&window, tr, move || {
-        download_view.remove(&group);
-        group = add_dependencies(&download_view, tr, &deps::locate_all());
-    });
+    crate::setup::offer(&window, tr);
     session.guard_close(&window);
     let preferences = gio::SimpleAction::new("preferences", None);
     let weak = window.downgrade();
+    let manager = session.clone();
     preferences.connect_activate(move |_, _| {
         if let Some(win) = weak.upgrade() {
-            crate::preferences::show(&win, tr, session.clone())
+            crate::preferences::show(&win, manager.clone())
         }
     });
     window.add_action(&preferences);
@@ -113,69 +121,12 @@ pub fn build_main_window(
     let window_weak = window.downgrade();
     about_action.connect_activate(move |_, _| {
         if let Some(win) = window_weak.upgrade() {
-            show_about_dialog(&win, tr);
+            show_about_dialog(&win, session.lang.current());
         }
     });
     window.add_action(&about_action);
 
     window
-}
-
-fn add_dependencies(
-    page: &adw::PreferencesPage,
-    tr: Translator,
-    deps_report: &DependencyReport,
-) -> adw::PreferencesGroup {
-    let deps_group = adw::PreferencesGroup::builder()
-        .title(tr.get(TextKey::DependenciesGroupTitle))
-        .description(tr.get(TextKey::DependenciesGroupDescription))
-        .build();
-
-    for kind in [ToolKind::YtDlp, ToolKind::Ffmpeg, ToolKind::Ffprobe] {
-        gtk::glib::g_debug!("siphon", "Discovery {:?}", deps_report.get(kind));
-        let row = build_dependency_row(kind, deps_report.get(kind), tr);
-        deps_group.add(&row);
-    }
-
-    page.add(&deps_group);
-    deps_group
-}
-
-fn build_dependency_row(
-    kind: ToolKind,
-    resolved: Option<&ResolvedTool>,
-    tr: Translator,
-) -> adw::ActionRow {
-    let (subtitle, status_label, css_class) = match resolved {
-        Some(tool) => {
-            let source_text = match tool.source {
-                ToolSource::AppImageBundle => tr.get(TextKey::DependencyFoundAppImage),
-                ToolSource::UserManaged => tr.get(TextKey::DependencyFoundUserManaged),
-                ToolSource::SystemPath => tr.get(TextKey::DependencyFoundSystemPath),
-            };
-            (tool.path.display().to_string(), source_text, "success")
-        }
-        None => (
-            tr.get(TextKey::DependencyMissing).to_string(),
-            tr.get(TextKey::DependencyMissing),
-            "warning",
-        ),
-    };
-
-    let row = adw::ActionRow::builder()
-        .title(kind.binary_name())
-        .use_markup(false)
-        .subtitle(&subtitle)
-        .build();
-
-    let badge = gtk::Label::builder()
-        .label(status_label)
-        .valign(gtk::Align::Center)
-        .css_classes(["caption", css_class])
-        .build();
-
-    row.add_suffix(&badge);
-    row
 }
 
 fn show_about_dialog(parent: &adw::ApplicationWindow, tr: Translator) {

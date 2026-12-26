@@ -30,9 +30,9 @@ Siphon wraps [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https:/
 
 5. Repeat for more jobs. **Queue** shows each submission with its own settings, status and progress. **Retry** puts a failed or cancelled job at the back with the same settings. **Show in folder** reveals a saved file. **Clear finished** removes completed, failed and cancelled entries and leaves files intact. Closing with unfinished work asks before cancelling it. Nothing resumes after exit.
 
-Open **Preferences** with Ctrl+, to change concurrency (1–8, default 3). Lowering the limit lets running jobs finish. Analysis has its own slot. Output folder, remote download mode, audio format and language (system, English or Simplified Chinese) take effect at the next launch. These five defaults are saved atomically in `$XDG_CONFIG_HOME/siphon/preferences.json` (normally `~/.config/siphon/preferences.json`). Invalid settings fall back to defaults. Choose an existing writable directory if no suitable Downloads or home directory is available.
+Open **Preferences** with Ctrl+, to change concurrency (1–8, default 3). Lowering the limit lets running jobs finish. Analysis has its own slot. Select System, English or Simplified Chinese to preview the language immediately throughout the window. Choose **Save preferences** to keep it, or dismiss the dialog to restore the previous language. The output folder, remote download mode and audio format are defaults for the next launch. These five defaults are saved atomically in `$XDG_CONFIG_HOME/siphon/preferences.json` (normally `~/.config/siphon/preferences.json`). Invalid settings fall back to defaults. Choose an existing writable directory if no suitable Downloads or home directory is available.
 
-For restricted media, optionally choose a supported browser **or** a Netscape cookies file before analyzing. Use only accounts and media you have permission to access. The proxy field accepts HTTP, HTTPS and SOCKS5 URLs. These options last for the current window. Siphon passes URLs and explicit proxies as subprocess arguments, which can be visible in local process listings. Avoid embedding credentials. Siphon ignores yt-dlp configuration files and leaves normal environment proxy settings intact.
+For restricted media, choose a browser on **Download** or set a Netscape cookies file in **Preferences** before analyzing. Saving a cookie file turns off browser cookies until you clear the file and save again. Use only accounts and media you have permission to access. The masked proxy field in **Preferences** accepts HTTP, HTTPS and SOCKS5 URLs. These options last for the current window and apply to subsequent analyses and downloads. Open **Preferences** to check **Runtime Tools**, including tools installed during AppImage setup. Siphon passes URLs and explicit proxies as subprocess arguments, which can be visible in local process listings. Avoid embedding credentials. Siphon ignores yt-dlp configuration files and leaves normal environment proxy settings intact.
 
 Use individual media links. Playlist queues are unsupported. Output folders must support hard links. Some sites require additional yt-dlp components, a supported JavaScript runtime or login. Install an up-to-date yt-dlp with its default dependencies and FFmpeg with the required encoders.
 
@@ -105,7 +105,7 @@ cargo test --workspace
 # Optional localhost smoke test with Python 3 and all three media tools
 cargo test -p siphon-core --test smoke -- --ignored
 
-# Optional bilingual narrow-window queue test with Xvfb and FFmpeg
+# Optional live preferences and bilingual narrow-window queue tests with Xvfb and FFmpeg
 GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run -a cargo test -p siphon-app -- --ignored
 
 # Build the workspace

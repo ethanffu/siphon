@@ -98,7 +98,7 @@ pub enum TextKey {
     Format,
     Limit,
     Apply,
-    Restart,
+    SessionOnly,
     InvalidFolder,
     SaveError,
     Add,
@@ -167,8 +167,6 @@ pub enum TextKey {
     TabAudioExtract,
     TabQueue,
     MenuAbout,
-    DownloadTitle,
-    DownloadDescription,
     UrlEntryTitle,
     UrlEntryPlaceholder,
     DownloadActionLabel,
@@ -199,7 +197,7 @@ impl TextKey {
             Self::Format,
             Self::Limit,
             Self::Apply,
-            Self::Restart,
+            Self::SessionOnly,
             Self::InvalidFolder,
             Self::SaveError,
             Self::Add,
@@ -268,8 +266,6 @@ impl TextKey {
             Self::TabAudioExtract,
             Self::TabQueue,
             Self::MenuAbout,
-            Self::DownloadTitle,
-            Self::DownloadDescription,
             Self::UrlEntryTitle,
             Self::UrlEntryPlaceholder,
             Self::DownloadActionLabel,
@@ -352,10 +348,8 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
             "Choose an existing writable folder using an absolute path."
         }
         (Locale::ZhCn, TextKey::InvalidFolder) => "请选择可写的现有文件夹，并使用绝对路径。",
-        (Locale::En, TextKey::Restart) => {
-            "Concurrency changes immediately. Other defaults apply at next launch."
-        }
-        (Locale::ZhCn, TextKey::Restart) => "并行任务数立即生效，其他设置在下次启动时生效。",
+        (Locale::En, TextKey::SessionOnly) => "This session only",
+        (Locale::ZhCn, TextKey::SessionOnly) => "仅本次会话有效",
         (Locale::En, TextKey::Apply) => "Save preferences",
         (Locale::ZhCn, TextKey::Apply) => "保存偏好设置",
         (Locale::En, TextKey::Limit) => "Concurrent jobs",
@@ -474,16 +468,6 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
 
         (Locale::En, TextKey::MenuAbout) => "About Siphon",
         (Locale::ZhCn, TextKey::MenuAbout) => "关于 Siphon",
-
-        (Locale::En, TextKey::DownloadTitle) => "Download Media",
-        (Locale::ZhCn, TextKey::DownloadTitle) => "下载视频与媒体",
-
-        (Locale::En, TextKey::DownloadDescription) => {
-            "Paste a YouTube, Bilibili, or other supported media URL to probe formats and download."
-        }
-        (Locale::ZhCn, TextKey::DownloadDescription) => {
-            "粘贴 YouTube、Bilibili 或其他受支持站点的链接以解析格式并下载。"
-        }
 
         (Locale::En, TextKey::UrlEntryTitle) => "Media URL",
         (Locale::ZhCn, TextKey::UrlEntryTitle) => "媒体链接",
