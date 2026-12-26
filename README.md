@@ -5,7 +5,7 @@ A fast, Linux-native video downloader and video/audio extractor written in Rust 
 Siphon wraps [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https://ffmpeg.org/) behind a clean, modern GNOME/Adwaita desktop interface with first-class support for YouTube, Bilibili, and hundreds of other sites, automatic stream muxing, lossless/compressed audio extraction, and built-in English & Simplified Chinese (`zh_CN`) localization.
 
 > [!NOTE]
-> **Milestone 2** supports one active operation per media tab. Queue management and persistent preferences are planned for M3.
+> **Milestone 3** adds a session queue and persistent preferences.
 
 ---
 
@@ -23,8 +23,12 @@ Siphon wraps [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https:/
 
 1. In **Download**, paste one HTTP(S) media URL and choose **Analyze**. Pick a video quality or leave the default for the best available video with audio. Separate streams merge into MKV. A combined stream keeps its original container.
 2. To save only the audio, choose MP3, FLAC, M4A or Opus under **Save as**. Siphon prefers an audio stream and falls back to extracting from a combined stream.
-3. Choose the output folder and click **Download**. Progress follows the current stream, so it can restart when the audio begins. **Cancel** stops the operation. Existing files are preserved. Pick another folder to save a second copy.
-4. In **Local Media**, select a file and an audio format, or choose **Combine tracks (MKV)** and provide a separate audio file. Click **Start**. Output names use the input stem and either the audio extension or `-mux.mkv`.
+3. Choose the output folder and click **Add to queue**. Progress follows the current stream, so it can restart when the audio begins. **Cancel** stops the operation. Existing files are preserved. Pick another folder to save a second copy.
+4. In **Local Media**, select a file and an audio format, or choose **Combine tracks (MKV)** and provide a separate audio file. Click **Add to queue**. Output names use the input stem and either the audio extension or `-mux.mkv`.
+
+5. Repeat for more jobs. **Queue** shows each submission with its own settings, status and progress. **Retry** puts a failed or cancelled job at the back with the same settings. **Show in folder** reveals a saved file. **Clear finished** removes completed, failed and cancelled entries and leaves files intact. Closing with unfinished work asks before cancelling it. Nothing resumes after exit.
+
+Open **Preferences** with Ctrl+, to change concurrency (1–8, default 3). Lowering the limit lets running jobs finish. Analysis has its own slot. Output folder, remote download mode, audio format and language (system, English or Simplified Chinese) take effect at the next launch. These five defaults are saved atomically in `$XDG_CONFIG_HOME/siphon/preferences.json` (normally `~/.config/siphon/preferences.json`). Invalid settings fall back to defaults. Choose an existing writable directory if no suitable Downloads or home directory is available.
 
 For restricted media, optionally choose a supported browser **or** a Netscape cookies file before analyzing. Use only accounts and media you have permission to access. The proxy field accepts HTTP, HTTPS and SOCKS5 URLs. These options last for the current window. Siphon passes URLs and explicit proxies as subprocess arguments, which can be visible in local process listings. Avoid embedding credentials. Siphon ignores yt-dlp configuration files and leaves normal environment proxy settings intact.
 
@@ -98,6 +102,9 @@ cargo test --workspace
 
 # Optional localhost smoke test with Python 3 and all three media tools
 cargo test -p siphon-core --test smoke -- --ignored
+
+# Optional bilingual narrow-window queue test with Xvfb and FFmpeg
+GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run -a cargo test -p siphon-app -- --ignored
 
 # Build the workspace
 cargo build --workspace
