@@ -8,7 +8,11 @@ use siphon_core::{
     engine::{Cancellation, LocalOperation, ProgressCallback},
     *,
 };
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 use tokio::sync::mpsc;
 
 pub const AUDIO: [AudioFormat; 4] = [
@@ -118,38 +122,109 @@ impl Job {
     }
 }
 
+fn abbreviated(path: &Path, home: &Path) -> PathBuf {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => Path::new("~").join(rest),
+        Err(_) => path.into(),
+    }
+}
+
+fn expanded(path: &Path, home: &Path) -> PathBuf {
+    match path.strip_prefix("~") {
+        Ok(rest) if rest.as_os_str().is_empty() => home.into(),
+        Ok(rest) => home.join(rest),
+        Err(_) => path.into(),
+    }
+}
+
+pub fn destination(group: &adw::PreferencesGroup, lang: &Language, path: &Path) -> adw::EntryRow {
+    let row = entry(group, lang, K::Destination);
+    row.connect_changed(|row| row.set_tooltip_text(Some(&output_dir(row).to_string_lossy())));
+    row.set_text(&abbreviated(path, &glib::home_dir()).to_string_lossy());
+    let focus = gtk::EventControllerFocus::new();
+    let weak = row.downgrade();
+    focus.connect_leave(move |_| {
+        if let Some(row) = weak.upgrade() {
+            let path = output_dir(&row);
+            if path.is_absolute() {
+                row.set_text(&abbreviated(&path, &glib::home_dir()).to_string_lossy());
+            }
+        }
+    });
+    row.add_controller(focus);
+    row
+}
+pub fn output_dir(row: &adw::EntryRow) -> PathBuf {
+    expanded(Path::new(row.text().as_str()), &glib::home_dir())
+}
+
+#[test]
+fn home_round_trip() {
+    let home = Path::new("/home/user");
+    for (path, display) in [
+        ("/home/user", "~"),
+        ("/home/user/下载/A B", "~/下载/A B"),
+        ("/home/user2/Downloads", "/home/user2/Downloads"),
+        ("/tmp/home/user", "/tmp/home/user"),
+        ("~other/a", "~other/a"),
+        ("relative", "relative"),
+    ] {
+        assert_eq!(abbreviated(Path::new(path), home), Path::new(display));
+        assert_eq!(expanded(Path::new(display), home), Path::new(path));
+    }
+    assert_eq!(
+        expanded(Path::new("~//Downloads"), home),
+        home.join("Downloads")
+    );
+}
+
 pub fn entry(group: &adw::PreferencesGroup, lang: &Language, key: K) -> adw::EntryRow {
     let row = adw::EntryRow::new();
     lang.text(&row, "title", key);
     group.add(&row);
-    if matches!(
-        key,
-        K::Destination | K::Cookies | K::VideoInput | K::Input | K::AudioInput
-    ) {
-        let button = gtk::Button::builder()
-            .icon_name("folder-open-symbolic")
-            .valign(gtk::Align::Center)
-            .build();
-        lang.text(&button, "tooltip-text", K::Browse);
-        row.add_suffix(&button);
-        let weak = row.downgrade();
-        button.connect_clicked(move |button| {
-            let parent = button.root().and_downcast::<gtk::Window>();
-            let weak = weak.clone();
-            let picked = move |r: std::result::Result<gio::File, glib::Error>| {
-                if let (Some(row), Some(path)) = (weak.upgrade(), r.ok().and_then(|f| f.path())) {
-                    row.set_text(&path.to_string_lossy());
-                }
-            };
-            let dialog = gtk::FileDialog::new();
-            if key == K::Destination {
-                dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, picked);
-            } else {
-                dialog.open(parent.as_ref(), gio::Cancellable::NONE, picked);
-            }
-        });
+    if matches!(key, K::Destination | K::Cookies) {
+        row.add_suffix(&browse(&row, lang, key));
     }
     row
+}
+pub fn browse(row: &adw::EntryRow, lang: &Language, key: K) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .valign(gtk::Align::Center)
+        .build();
+    lang.text(&button, "tooltip-text", K::Browse);
+
+    let weak = row.downgrade();
+    button.connect_clicked(move |button| {
+        let parent = button.root().and_downcast::<gtk::Window>();
+        let weak = weak.clone();
+        let dialog = gtk::FileDialog::new();
+        if key == K::Destination
+            && let Some(row) = weak.upgrade()
+        {
+            let path = output_dir(&row);
+            if path.is_absolute() {
+                dialog.set_initial_folder(Some(&gio::File::for_path(path)));
+            }
+        }
+        let picked = move |r: std::result::Result<gio::File, glib::Error>| {
+            if let (Some(row), Some(path)) = (weak.upgrade(), r.ok().and_then(|f| f.path())) {
+                let path = if key == K::Destination {
+                    abbreviated(&path, &glib::home_dir())
+                } else {
+                    path
+                };
+                row.set_text(&path.to_string_lossy());
+            }
+        };
+        if key == K::Destination {
+            dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, picked);
+        } else {
+            dialog.open(parent.as_ref(), gio::Cancellable::NONE, picked);
+        }
+    });
+    button
 }
 pub fn choice(
     group: &adw::PreferencesGroup,
@@ -238,11 +313,6 @@ pub fn populate(
     let group = adw::PreferencesGroup::new();
     page.add(&group);
     let input = entry(&group, lang, K::UrlEntryTitle);
-    let destination = || {
-        let folder = entry(&group, lang, K::Destination);
-        folder.set_text(&defaults.output_dir.to_string_lossy());
-        folder
-    };
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     actions.set_margin_top(12);
     let start = gtk::Button::new();
@@ -252,7 +322,7 @@ pub fn populate(
 
     {
         let formats = Selector::new(&group, lang, defaults);
-        let folder = destination();
+        let folder = destination(&group, lang, &defaults.output_dir);
         let mut browsers = vec![tr.get(K::Off)];
         browsers.extend(BROWSERS);
         let browser = choice(&group, lang, K::Browser, &browsers, &[K::Off]);
@@ -321,7 +391,7 @@ pub fn populate(
         session.invalidate.replace(Some(Box::new(reset)));
         let source = session.clone();
         let config = move || AppConfig {
-            output_dir: folder.text().as_str().into(),
+            output_dir: output_dir(&folder),
             cookies_from_browser: browser
                 .selected()
                 .checked_sub(1)

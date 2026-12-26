@@ -17,8 +17,7 @@ pub fn show(parent: &adw::ApplicationWindow, session: Rc<Session>) {
     let group = adw::PreferencesGroup::new();
     lang.text(&group, "title", K::Defaults);
     page.add(&group);
-    let folder = flow::entry(&group, lang, K::Destination);
-    folder.set_text(&c.output_dir.to_string_lossy());
+    let folder = flow::destination(&group, lang, &c.output_dir);
     let mode = flow::choice(
         &group,
         lang,
@@ -97,7 +96,7 @@ pub fn show(parent: &adw::ApplicationWindow, session: Rc<Session>) {
     save.connect_clicked(move |_| {
         let Some(dialog) = weak.upgrade() else { return };
         let next = AppConfig {
-            output_dir: folder.text().as_str().into(),
+            output_dir: flow::output_dir(&folder),
             default_mode: if mode.selected() == 0 {
                 DownloadMode::Video
             } else {
