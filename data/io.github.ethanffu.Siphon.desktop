@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Siphon
+Name[zh_CN]=Siphon
+GenericName=Video & Audio Downloader
+GenericName[zh_CN]=视频与音频下载提取器
+Comment=Download videos and extract audio tracks natively on Linux
+Comment[zh_CN]=Linux 原生视频下载与音频提取工具
+Exec=siphon %u
+Icon=io.github.ethanffu.Siphon
+Terminal=false
+Categories=AudioVideo;Video;Audio;GTK;
+Keywords=video;audio;downloader;youtube;bilibili;yt-dlp;ffmpeg;extract;
+Keywords[zh_CN]=视频;音频;下载;提取;油管;B站;转换;
+StartupNotify=true
+StartupWMClass=io.github.ethanffu.Siphon
