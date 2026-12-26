@@ -1,5 +1,5 @@
 pkgname=siphon
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Download videos and extract audio with GTK and libadwaita'
 arch=(x86_64)
