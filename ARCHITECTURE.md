@@ -27,6 +27,7 @@ siphon/
 │   │       ├── lib.rs         # Public crate exports
 │   │       ├── domain.rs      # MediaItem, FormatOption, DownloadMode, AudioFormat, TaskStatus, DownloadProgress, DownloadRequest, AppConfig
 │   │       ├── engine.rs      # DownloadEngine & MediaProcessor traits + yt-dlp/ffmpeg engine handles
+│   │       ├── engine/        # remote.rs, local.rs and shared process.rs
 │   │       ├── deps.rs        # External binary locator ($APPDIR -> $XDG_DATA_HOME -> $PATH)
 │   │       ├── i18n.rs        # Bilingual en_US / zh_CN locale detection & compile-time-checked lookup
 │   │       └── error.rs       # Typed SiphonError & Result alias
@@ -35,6 +36,7 @@ siphon/
 │       └── src/
 │           ├── main.rs        # Entrypoint (`siphon` binary)
 │           ├── app.rs         # AdwApplication lifecycle, theme setup, actions & About dialog
+│           ├── flow.rs        # GTK forms and worker channel bridge
 │           └── window.rs      # AdwApplicationWindow, HeaderBar, ViewStack/ViewSwitcher views
 └── data/
     ├── io.github.ethanffu.Siphon.desktop
@@ -66,6 +68,14 @@ siphon/
 - **`MediaProcessor`**:
   - `extract_audio(input, output, format) -> Result<PathBuf>`: Extracts or transcodes audio to `Mp3`, `Flac`, `M4a`, or `Opus`.
   - `mux_streams(video_input, audio_input, output) -> Result<PathBuf>`: Combines separated video and audio tracks without unnecessary video re-encoding (`-c:v copy`).
+
+### M2 execution and cancellation
+
+Each tab runs one job on a worker thread with a current-thread Tokio runtime. The GLib main loop consumes a bounded channel of progress snapshots and a separate one-shot result. A busy UI can skip intermediate snapshots without losing the final result. A window hold keeps the application alive during cancellation and cleanup.
+
+Both engines accept a per-job `Cancellation` through `with_cancellation`. Each child starts in its own Unix process group with stdin closed and both output pipes drained concurrently. Cancellation kills the group and waits for the direct child. Dropping the running future also signals the group. Tool failures expose an exit code and a localized hint. Raw commands, metadata dumps and stderr are never logged by Siphon.
+
+The download selector accepts a single probed video format ID. A video-only ID is paired with best audio, and a combined ID is used as-is. yt-dlp reports the final path after post-processing. FFmpeg handles local extraction or stream copies and emits timestamps, which are normalized against optional ffprobe duration. Private temporary directories hold in-progress files and copies of explicit cookie jars. A same-filesystem hard link publishes a nonempty regular file without replacing an existing path. Temporary files are removed when the job finishes or is cancelled.
 
 ### Platform Priorities: YouTube & Bilibili
 

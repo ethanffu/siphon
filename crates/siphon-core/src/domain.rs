@@ -207,7 +207,7 @@ pub struct DownloadRequest {
     pub url: String,
     /// Whether to download video or extract audio.
     pub mode: DownloadMode,
-    /// Optional explicit format selector (e.g. `bv*+ba/b` or a specific `format_id`).
+    /// Optional video format ID from the probe. Audio mode selects the best audio.
     pub format_selector: Option<String>,
     /// Target audio format when `mode == DownloadMode::AudioExtract`.
     pub audio_format: AudioFormat,

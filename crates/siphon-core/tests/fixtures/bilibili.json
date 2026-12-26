@@ -1,0 +1,7 @@
+{
+  "id":"BVexample", "title":"测试", "uploader":"示例",
+  "formats":[
+    {"format_id":"30280","ext":"m4a","vcodec":"none","acodec":"mp4a"},
+    {"format_id":"30080-1","ext":"mp4","resolution":"1920x1080","vcodec":"av01","acodec":"none","format_note":"1080P高码率"}
+  ]
+}
