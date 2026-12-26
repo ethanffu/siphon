@@ -192,19 +192,18 @@ esac
     url.set_text("https://example.invalid/test");
     let browser = combo(&download, en.get(K::Browser));
     browser.set_selected(1);
-    let quality = combo(&download, "");
-    assert!(!quality.uses_subtitle());
-    assert!(gtk::test_accessible_has_property(
-        quality.upcast_ref::<gtk::Widget>(),
-        gtk::AccessibleProperty::Label
-    ));
-    assert_eq!(
-        button(&download, en.get(K::Probe))
-            .parent()
-            .unwrap()
-            .margin_top(),
-        12
-    );
+    let quality = find(&download, &|r: &adw::ActionRow| {
+        r.title() == en.get(K::Mode)
+    })
+    .unwrap();
+    assert_eq!(quality.subtitle().as_deref(), Some("Video"));
+    let menu_button = find(quality.upcast_ref(), &|_: &gtk::MenuButton| true).unwrap();
+    let probe = find(&download, &|l: &gtk::Label| l.text() == en.get(K::Probe))
+        .unwrap()
+        .ancestor(gtk::Button::static_type())
+        .and_downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(probe.parent().unwrap().margin_top(), 12);
     assert!(find::<adw::PasswordEntryRow>(&download, &|_| true).is_none());
     let preferences = || {
         window.lookup_action("preferences").unwrap().activate(None);
@@ -251,16 +250,52 @@ esac
     assert!(!json.contains("private.txt") && !json.contains("proxy.invalid"));
     assert!(!browser.is_sensitive());
     assert_eq!(browser.selected(), 0);
-    button(&download, zh.get(K::Probe)).emit_clicked();
-    wait_until(|| quality.model().unwrap().n_items() == 2);
-    quality.set_selected(1);
+    window.set_default_size(360, 540);
+    wait_until(|| window.width() == 360);
+    let settings = window.settings();
+    settings.set_gtk_enable_animations(false);
+    menu_button.popup();
+    let pop = menu_button.popover().unwrap();
+    wait_until(|| pop.is_mapped());
+    for name in ["MP3", "M4A (AAC)", "FLAC", "Opus"] {
+        assert!(find(pop.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some());
+    }
+    assert!(
+        find(pop.upcast_ref(), &|l: &gtk::Label| l.text()
+            == zh.get(K::Best))
+        .is_none()
+    );
+    menu_button.popdown();
+    probe.emit_clicked();
+    probe.emit_clicked();
+    assert!(!probe.is_sensitive());
+    assert!(!probe.prev_sibling().unwrap().is_visible());
+    assert!(!button(&download, zh.get(K::Add)).is_sensitive());
+    assert!(
+        find(&download, &|l: &gtk::Label| l.text()
+            == zh.get(K::Analyzing))
+        .is_some()
+    );
+    wait_until(|| probe.is_sensitive());
+    assert_eq!(quality.subtitle().as_deref(), Some(zh.get(K::Best)));
+    menu_button.popup();
+    let pop = menu_button.popover().unwrap();
+    wait_until(|| pop.is_mapped());
+    wait_until(|| pop.width() > 0);
+    assert!(pop.width() <= window.width());
+    let option = find(pop.upcast_ref(), &|l: &gtk::Label| l.text() == "720p").unwrap();
+    option
+        .ancestor(gtk::Button::static_type())
+        .and_downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
     let add = button(&download, zh.get(K::Add));
     add.emit_clicked();
     add.emit_clicked();
     let preview = preferences();
     combo(preview.upcast_ref(), zh.get(K::Language)).set_selected(1);
     assert_eq!(page.badge_number(), 2);
-    assert_eq!(quality.selected(), 1);
+    assert!(quality.subtitle().unwrap().contains("#42"));
     assert!(find::<gtk::Label>(&download, &|l| l.text() == "Sample").is_some());
     assert!(find::<gtk::Label>(&queue, &|l| l.text() == en.get(K::Pending)).is_some());
     assert_eq!(add.label().as_deref(), Some(en.get(K::Add)));
@@ -275,5 +310,12 @@ esac
         && line.contains("--proxy http://proxy.invalid")
         && !line.contains("--cookies-from-browser")));
     assert_eq!(args.matches("-f 42[").count(), 2);
+    probe.emit_clicked();
+    url.set_text("changed");
+    wait_until(|| probe.is_sensitive());
+    assert_eq!(quality.subtitle().as_deref(), Some(zh.get(K::Video)));
+    probe.emit_clicked();
+    wait_until(|| probe.is_sensitive());
+    assert!(find(&download, &|l: &gtk::Label| l.text() == zh.get(K::Retry)).is_some());
     window.close();
 }

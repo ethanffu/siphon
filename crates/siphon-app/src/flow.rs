@@ -1,4 +1,5 @@
 //! Media forms and independent analysis. Only plain data crosses the GTK thread boundary.
+use crate::formats::{Selection, Selector};
 use crate::language::{Feedback, Language, Message};
 use gtk4::{self as gtk, gio, glib};
 use libadwaita::{self as adw, prelude::*};
@@ -7,13 +8,13 @@ use siphon_core::{
     engine::{Cancellation, LocalOperation, ProgressCallback},
     *,
 };
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 use tokio::sync::mpsc;
 
 pub const AUDIO: [AudioFormat; 4] = [
     AudioFormat::Mp3,
-    AudioFormat::Flac,
     AudioFormat::M4a,
+    AudioFormat::Flac,
     AudioFormat::Opus,
 ];
 const BROWSERS: [&str; 5] = ["firefox", "chromium", "chrome", "brave", "edge"];
@@ -131,17 +132,12 @@ pub fn choice(
     translated: &'static [K],
 ) -> adw::ComboRow {
     let row = adw::ComboRow::builder()
-        .use_subtitle(key != K::Quality)
+        .use_subtitle(true)
         .use_markup(false)
         .model(&gtk::StringList::new(options))
         .build();
     lang.bind(&row, move |row, tr| {
-        if key == K::Quality {
-            row.upcast_ref::<gtk::Widget>()
-                .update_property(&[gtk::accessible::Property::Label(tr.get(key))]);
-        } else {
-            row.set_title(tr.get(key));
-        }
+        row.set_title(tr.get(key));
         let model = row.model().and_downcast::<gtk::StringList>().unwrap();
         let _freeze = row.freeze_notify();
         let selected = row.selected();
@@ -155,42 +151,6 @@ pub fn choice(
     group.add(&row);
     row
 }
-#[derive(Clone)]
-struct Quality {
-    row: adw::ComboRow,
-    ids: Rc<RefCell<Vec<String>>>,
-    title: Rc<RefCell<Option<String>>>,
-}
-impl Quality {
-    fn update(&self, tr: Translator, item: Option<MediaItem>) {
-        let options = gtk::StringList::new(&[tr.get(K::Best)]);
-        let mut ids = self.ids.borrow_mut();
-        ids.clear();
-        self.title.replace(item.as_ref().map(|m| m.title.clone()));
-        if let Some(item) = item {
-            for f in item.formats.into_iter().rev().filter(|f| f.has_video()) {
-                options.append(&format!(
-                    "{} · {} · {} · {} · #{}",
-                    f.resolution.unwrap_or_default(),
-                    f.ext,
-                    f.vcodec.unwrap_or_default(),
-                    f.note.unwrap_or_default(),
-                    f.format_id
-                ));
-                ids.push(f.format_id);
-            }
-        }
-        self.row.set_model(Some(&options));
-        self.row.set_selected(0);
-    }
-    fn selected(&self) -> Option<String> {
-        self.ids
-            .borrow()
-            .get(self.row.selected().checked_sub(1)? as usize)
-            .cloned()
-    }
-}
-
 pub async fn run(
     job: Job,
     token: Cancellation,
@@ -252,36 +212,11 @@ pub fn populate(
         lang,
         if local { K::Input } else { K::UrlEntryTitle },
     );
-    let mut modes = AUDIO.map(|f| f.label()).to_vec();
-    modes.insert(0, tr.get(if local { K::Mux } else { K::Video }));
-    let mode = choice(
-        &group,
-        lang,
-        K::Mode,
-        &modes,
-        if local { &[K::Mux] } else { &[K::Video] },
-    );
-    let quality = Quality {
-        row: choice(&group, lang, K::Quality, &[tr.get(K::Best)], &[K::Best]),
-        ids: Default::default(),
-        title: Default::default(),
+    let destination = || {
+        let folder = entry(&group, lang, K::Destination);
+        folder.set_text(&defaults.output_dir.to_string_lossy());
+        folder
     };
-    let audio = entry(&group, lang, K::AudioInput);
-    audio.set_visible(false);
-    quality.row.set_visible(!local);
-
-    let dependent = if local {
-        audio.clone().upcast::<gtk::Widget>()
-    } else {
-        quality.row.clone().upcast()
-    };
-    mode.connect_selected_notify(move |row| dependent.set_visible(row.selected() == 0));
-    if local || defaults.default_mode == DownloadMode::AudioExtract {
-        mode.set_selected(audio_index(defaults) + 1);
-    }
-    let folder = entry(&group, lang, K::Destination);
-    folder.set_text(&defaults.output_dir.to_string_lossy());
-
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     actions.set_margin_top(12);
     let start = gtk::Button::new();
@@ -290,6 +225,14 @@ pub fn populate(
     start.set_hexpand(true);
 
     if local {
+        let mut modes = AUDIO.map(|f| f.label()).to_vec();
+        modes.insert(0, tr.get(K::Mux));
+        let mode = choice(&group, lang, K::Mode, &modes, &[K::Mux]);
+        let audio = entry(&group, lang, K::AudioInput);
+        let dependent = audio.clone();
+        mode.connect_selected_notify(move |row| dependent.set_visible(row.selected() == 0));
+        mode.set_selected(audio_index(defaults) + 1);
+        let folder = destination();
         start.connect_clicked(move |_| {
             let index = mode.selected() as usize;
             session.submit(Job::Local {
@@ -300,11 +243,74 @@ pub fn populate(
             });
         });
     } else {
+        let formats = Selector::new(&group, lang, defaults);
+        let folder = destination();
         let mut browsers = vec![tr.get(K::Off)];
         browsers.extend(BROWSERS);
         let browser = choice(&group, lang, K::Browser, &browsers, &[K::Off]);
         session.browser.set(Some(&browser));
         session.sync_browser();
+        let preview = crate::preview::Preview::new(&formats.summary);
+        let feedback = adw::PreferencesGroup::new();
+        page.add(&feedback);
+        feedback.add(&preview.stack);
+        let error = gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .selectable(true)
+            .css_classes(["error"])
+            .visible(false)
+            .build();
+        feedback.add(&error);
+        let error = Feedback::new(lang, error, Message::Literal(String::new()));
+        let probe = gtk::Button::new();
+        // AdwSpinner is available since 1.6. Keep the 1.5 runtime baseline.
+        let spinner = glib::Type::from_name("AdwSpinner")
+            .map(|ty| {
+                glib::Object::with_type(ty)
+                    .downcast::<gtk::Widget>()
+                    .unwrap()
+            })
+            .unwrap_or_else(|| gtk::Spinner::new().upcast());
+        spinner.set_size_request(20, 20);
+        spinner.set_valign(gtk::Align::Center);
+        spinner.set_visible(false);
+        actions.append(&spinner);
+        let caption = Feedback::new(lang, gtk::Label::new(None), Message::Key(K::Probe));
+        probe.set_child(Some(&caption.label));
+        actions.append(&probe);
+        let cancel = gtk::Button::builder()
+            .icon_name("process-stop-symbolic")
+            .visible(false)
+            .build();
+        lang.text(&cancel, "tooltip-text", K::Cancel);
+        actions.append(&cancel);
+        let owner = session.clone();
+        cancel.connect_clicked(move |_| owner.cancel_probe());
+        let state = Rc::new(Analysis {
+            generation: Cell::new(0),
+            formats: formats.clone(),
+            preview,
+            error,
+            spinner,
+            cancel,
+            caption,
+            add: start.downgrade(),
+        });
+        let reset = {
+            let owner = Rc::downgrade(&session);
+            let weak = Rc::downgrade(&state);
+            move || {
+                if let (Some(s), Some(state)) = (owner.upgrade(), weak.upgrade()) {
+                    state.invalidate(&s)
+                }
+            }
+        };
+        let changed = reset.clone();
+        input.connect_changed(move |_| changed());
+        let changed = reset.clone();
+        browser.connect_selected_notify(move |_| changed());
+        session.invalidate.replace(Some(Box::new(reset)));
         let source = session.clone();
         let config = move || AppConfig {
             output_dir: folder.text().as_str().into(),
@@ -314,82 +320,38 @@ pub fn populate(
                 .map(|i| BROWSERS[i as usize].into()),
             ..source.settings.borrow().clone()
         };
-        let reset = quality.clone();
-        let source = session.clone();
-        input.connect_changed(move |_| reset.update(source.lang.current(), None));
-        let probe = gtk::Button::new();
-        lang.text(&probe, "label", K::Probe);
-        actions.append(&probe);
-        let feedback = adw::PreferencesGroup::new();
-        page.add(&feedback);
-        let label = gtk::Label::builder()
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .selectable(true)
-            .build();
-        feedback.add(&label);
-        let label = Feedback::new(lang, label, Message::Literal(String::new()));
-        let result_label = label.clone();
-        input.connect_changed(move |_| result_label.set(tr, Message::Literal(String::new())));
-        let cancel = gtk::Button::new();
-        lang.text(&cancel, "label", K::Cancel);
-        cancel.set_visible(false);
-        feedback.add(&cancel);
-        let manager = session.clone();
-        cancel.connect_clicked(move |_| manager.cancel_probe());
         let manager = session.clone();
         let url = input.clone();
         let settings = config.clone();
-        let formats = quality.clone();
-        let weak = group.downgrade();
-        probe.connect_clicked(move |_| {
-            let Some(group) = weak.upgrade() else { return };
-            let token = manager.begin_probe();
-            group.set_sensitive(false);
-            label.set(manager.lang.current(), Message::Key(K::Working));
-            cancel.set_visible(true);
-            let job = Job::Probe(url.text().trim().into(), settings());
-            let (manager, formats, label, cancel) = (
-                manager.clone(),
-                formats.clone(),
-                label.clone(),
-                cancel.clone(),
-            );
-            glib::spawn_future_local(async move {
-                let result = run(job, token, |_| {}).await;
-                let tr = manager.lang.current();
-                match result {
-                    Ok(Outcome::Analyzed(item)) => {
-                        label.set(tr, Message::Literal(item.title.clone()));
-                        formats.update(tr, Some(item));
-                    }
-                    Err(e) => label.set(tr, Message::Error(e)),
-                    _ => unreachable!(),
-                }
-                group.set_sensitive(true);
-                cancel.set_visible(false);
-                manager.end_probe();
-            });
+        probe.connect_clicked(move |button| {
+            if button.is_sensitive() {
+                state.analyze(
+                    button,
+                    manager.clone(),
+                    url.text().trim().into(),
+                    settings(),
+                );
+            }
         });
         start.connect_clicked(move |_| {
             let c = config();
-            let index = mode.selected() as usize;
+            let (format_selector, title) = formats.request();
+            let (mode, audio_format) = match formats.selected.get() {
+                Selection::Audio(f) => (DownloadMode::AudioExtract, f),
+                _ => (DownloadMode::Video, c.default_audio_format),
+            };
             session.submit(Job::Download(
                 DownloadRequest {
                     url: input.text().trim().into(),
-                    mode: if index == 0 {
-                        DownloadMode::Video
-                    } else {
-                        DownloadMode::AudioExtract
-                    },
-                    audio_format: AUDIO[index.saturating_sub(1)],
-                    format_selector: quality.selected(),
+                    mode,
+                    audio_format,
+                    format_selector,
                     output_dir: c.output_dir,
                     cookies_file: c.cookies_file,
                     cookies_from_browser: c.cookies_from_browser,
                     proxy_url: c.proxy_url,
                 },
-                quality.title.borrow().clone(),
+                title,
             ));
         });
     }
@@ -401,4 +363,82 @@ pub fn audio_index(c: &AppConfig) -> u32 {
         .iter()
         .position(|f| *f == c.default_audio_format)
         .unwrap() as u32
+}
+
+struct Analysis {
+    generation: Cell<u64>,
+    formats: Rc<Selector>,
+    preview: crate::preview::Preview,
+    error: Feedback,
+    spinner: gtk::Widget,
+    cancel: gtk::Button,
+    caption: Feedback,
+    add: glib::WeakRef<gtk::Button>,
+}
+impl Analysis {
+    fn invalidate(&self, session: &crate::session::Session) {
+        self.generation.set(self.generation.get() + 1);
+        session.cancel_probe();
+        self.formats.update(None);
+        self.preview.stack.set_visible(false);
+        self.error.label.set_visible(false);
+        if !self.cancel.is_visible() {
+            self.caption
+                .set(session.lang.current(), Message::Key(K::Probe));
+        }
+    }
+    fn busy(&self, button: &gtk::Button, tr: Translator, active: bool) {
+        button.set_sensitive(!active);
+        if let Some(add) = self.add.upgrade() {
+            add.set_sensitive(!active)
+        }
+        self.cancel.set_visible(active);
+        let animate = active && button.settings().is_gtk_enable_animations();
+        self.spinner.set_visible(animate);
+        if let Some(spinner) = self.spinner.downcast_ref::<gtk::Spinner>() {
+            spinner.set_spinning(animate)
+        }
+        self.caption.set(
+            tr,
+            Message::Key(if active { K::Analyzing } else { K::Probe }),
+        );
+    }
+    fn analyze(
+        self: &Rc<Self>,
+        button: &gtk::Button,
+        session: Rc<crate::session::Session>,
+        url: String,
+        config: AppConfig,
+    ) {
+        let token = session.begin_probe();
+        let current = self.generation.get();
+        self.busy(button, session.lang.current(), true);
+        self.error.label.set_visible(false);
+        self.formats.update(None);
+        self.preview.loading();
+        let proxy = config.proxy_url.clone();
+        let button = button.clone();
+        let state = self.clone();
+        glib::spawn_future_local(async move {
+            let result = run(Job::Probe(url, config), token.clone(), |_| {}).await;
+            let tr = session.lang.current();
+            state.busy(&button, tr, false);
+            if state.generation.get() == current {
+                match token.check().and(result) {
+                    Ok(Outcome::Analyzed(item)) => {
+                        state.preview.show(&item, proxy);
+                        state.formats.update(Some(item));
+                    }
+                    Err(e) => {
+                        state.preview.stack.set_visible(false);
+                        state.error.set(tr, Message::Error(e));
+                        state.error.label.set_visible(true);
+                        state.caption.set(tr, Message::Key(K::Retry));
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            session.end_probe();
+        });
+    }
 }

@@ -13,6 +13,8 @@ name = "siphon"
 path = "src/main.rs"
 
 [dependencies]
+ureq = { version = "3.6", features = ["socks-proxy"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 siphon-core.workspace = true
 gtk4.workspace = true
 libadwaita.workspace = true

@@ -13,6 +13,9 @@ pub struct MediaItem {
     pub id: String,
     /// Canonical or user-supplied URL of the media item.
     pub url: String,
+    /// Display name supplied by the extractor.
+    #[serde(default)]
+    pub platform: Option<String>,
     /// Human-readable title.
     pub title: String,
     /// Channel, creator, or uploader name when available.
@@ -172,6 +175,9 @@ pub struct DownloadProgress {
     pub downloaded_bytes: u64,
     /// Expected total bytes when reported by the source.
     pub total_bytes: Option<u64>,
+    /// The total includes at least one estimated stream size.
+    #[serde(default)]
+    pub estimated: bool,
     /// Instantaneous or smoothed throughput in bytes per second.
     pub speed_bytes_per_sec: Option<u64>,
     /// Estimated remaining time in seconds.
