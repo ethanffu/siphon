@@ -39,6 +39,7 @@ pub struct Session {
     empty: adw::StatusPage,
     page: adw::ViewStackPage,
     overlay: glib::WeakRef<adw::ToastOverlay>,
+    pub invalidate: RefCell<Option<Box<dyn Fn()>>>,
     probe: RefCell<Option<Cancellation>>,
     closing: Cell<bool>,
 }
@@ -95,6 +96,7 @@ impl Session {
             empty,
             page,
             overlay: overlay.downgrade(),
+            invalidate: Default::default(),
             probe: Default::default(),
             closing: Cell::new(false),
         });
@@ -133,7 +135,14 @@ impl Session {
         self.queue
             .borrow_mut()
             .set_limit(settings.max_concurrent_downloads);
-        self.settings.replace(settings);
+        let old = self.settings.replace(settings);
+        let changed = {
+            let new = self.settings.borrow();
+            old.proxy_url != new.proxy_url || old.cookies_file != new.cookies_file
+        };
+        if changed && let Some(reset) = self.invalidate.borrow().as_ref() {
+            reset()
+        }
         self.sync_browser();
         self.drive()
     }
@@ -302,11 +311,10 @@ impl Session {
                     };
                     if let Some(f) = p.normalized_fraction() {
                         row.progress.set_fraction(f);
-                        row.status.set(tr, Message::Progress(phase, f));
                     } else {
-                        row.status.set(tr, Message::Key(phase));
                         row.progress.pulse()
                     }
+                    row.status.set(tr, Message::Progress(phase, p));
                 })
                 .await;
                 let tr = session.lang.current();

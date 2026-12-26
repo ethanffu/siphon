@@ -5,7 +5,7 @@ use serde_json::Value;
 use tokio::process::Command;
 
 const TOOL: &str = "yt-dlp";
-const PROGRESS: &str = "download:bytes %(progress.downloaded_bytes)s %(progress.total_bytes,progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s";
+const PROGRESS: &str = "download:bytes %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.speed)s %(progress.eta)s %(progress.total_bytes_estimate)s %(info.format_id)s";
 
 fn metadata(raw: &str, url: &str) -> Result<MediaItem> {
     let invalid = || SiphonError::ParseError {
@@ -43,6 +43,7 @@ fn metadata(raw: &str, url: &str) -> Result<MediaItem> {
     Ok(MediaItem {
         id: field(&v, "id").ok_or_else(invalid)?,
         url: url.into(),
+        platform: field(&v, "extractor_key").or_else(|| field(&v, "webpage_url_domain")),
         title: field(&v, "title").ok_or_else(invalid)?,
         uploader: field(&v, "uploader").or_else(|| field(&v, "channel")),
         duration_secs: v["duration"].as_f64().map(|n| n as u64),
@@ -51,23 +52,95 @@ fn metadata(raw: &str, url: &str) -> Result<MediaItem> {
     })
 }
 
-fn progress(line: &str) -> Option<DownloadProgress> {
-    if line == "processing" {
-        return Some(DownloadProgress {
-            status: TaskStatus::PostProcessing,
+// yt-dlp restarts its byte counter for each stream. Read the selected pair
+// immediately before download, even when the user skipped analysis.
+const STREAMS: &str = "before_dl:streams %(requested_formats.0.filesize)s %(requested_formats.0.filesize_approx)s %(requested_formats.1.filesize)s %(requested_formats.1.filesize_approx)s %(requested_formats.1.format_id)s";
+
+#[derive(Default)]
+struct Transfer {
+    audio_id: Option<String>,
+    video: Option<(u64, bool)>,
+    audio: Option<(u64, bool)>,
+    video_bytes: u64,
+    last: DownloadProgress,
+}
+
+impl Transfer {
+    fn progress(&mut self, line: &str) -> Option<DownloadProgress> {
+        if line == "processing" {
+            return Some(DownloadProgress {
+                status: TaskStatus::PostProcessing,
+                speed_bytes_per_sec: None,
+                eta_secs: None,
+                ..self.last.clone()
+            });
+        }
+        let mut fields = line.split_whitespace();
+        let kind = fields.next()?;
+        let mut number = || {
+            fields
+                .next()?
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && *n >= 0.)
+                .map(|n| n as u64)
+        };
+        if kind == "streams" {
+            let mut size = || match (number(), number()) {
+                (Some(n), _) => Some((n, false)),
+                (_, Some(n)) => Some((n, true)),
+                _ => None,
+            };
+            self.video = size();
+            self.audio = size();
+            self.audio_id = fields.next().filter(|id| *id != "NA").map(str::to_owned);
+            return None;
+        }
+        if kind != "bytes" {
+            return None;
+        }
+        let bytes = number()?;
+        let exact = number();
+        let speed = number().filter(|n| *n > 0);
+        let mut eta = number();
+        let approx = number();
+        let mut total = exact;
+        let mut estimated = false;
+        let mut downloaded = bytes;
+        if let Some(audio_id) = &self.audio_id {
+            if fields.next() == Some(audio_id) {
+                downloaded = self.video_bytes.saturating_add(bytes);
+                let size = exact.or(approx).or(self.audio.map(|v| v.0));
+                estimated =
+                    exact.is_none() && (approx.is_some() || self.audio.is_some_and(|v| v.1));
+                total = size.and_then(|n| self.video_bytes.checked_add(n));
+            } else {
+                self.video_bytes = bytes;
+                let size = exact.or(approx).or(self.video.map(|v| v.0));
+                total = size
+                    .zip(self.audio)
+                    .and_then(|(n, (a, _))| n.checked_add(a));
+                estimated = self.audio.is_some_and(|v| v.1)
+                    || (exact.is_none() && (approx.is_some() || self.video.is_some_and(|v| v.1)));
+                eta = total
+                    .zip(speed)
+                    .map(|(n, s)| n.saturating_sub(bytes).div_ceil(s));
+            }
+        } else if exact.is_none() {
+            total = approx;
+            estimated = approx.is_some();
+        }
+        self.last = DownloadProgress {
+            status: TaskStatus::Downloading,
+            downloaded_bytes: downloaded,
+            total_bytes: total.filter(|n| *n >= downloaded && *n > 0),
+            estimated,
+            speed_bytes_per_sec: speed,
+            eta_secs: eta,
             ..Default::default()
-        });
+        };
+        Some(self.last.clone())
     }
-    let mut fields = line.strip_prefix("bytes ")?.split_whitespace();
-    let mut number = || fields.next()?.parse::<f64>().ok().map(|v| v as u64);
-    Some(DownloadProgress {
-        status: TaskStatus::Downloading,
-        downloaded_bytes: number()?,
-        total_bytes: number(),
-        speed_bytes_per_sec: number(),
-        eta_secs: number(),
-        ..Default::default()
-    })
 }
 
 fn valid_url(value: &str, proxy: bool) -> bool {
@@ -190,6 +263,8 @@ impl DownloadEngine for YtDlpEngine {
                 "--progress",
                 "--progress-template",
                 PROGRESS,
+                "--print",
+                STREAMS,
                 "--progress-template",
                 "postprocess:processing",
                 "--print",
@@ -205,9 +280,10 @@ impl DownloadEngine for YtDlpEngine {
                 cmd.args(["--merge-output-format", "mkv"]);
             }
             cmd.args(["--", &r.url]);
+            let mut transfer = Transfer::default();
             let mut output = None;
             run(TOOL, &mut cmd, &self.cancel, |s| {
-                if let Some(p) = progress(s) {
+                if let Some(p) = transfer.progress(s) {
                     report(p);
                 }
                 if let Some(path) = s.strip_prefix("result ") {
@@ -257,15 +333,42 @@ mod tests {
 
     #[test]
     fn parses_progress_with_unknown_totals() {
-        let p = progress("bytes 50 100 10.2 5").unwrap();
+        let p = Transfer::default().progress("bytes 50 100 10.2 5").unwrap();
         assert_eq!(p.normalized_fraction(), Some(0.5));
         assert_eq!(p.speed_bytes_per_sec, Some(10));
-        assert_eq!(progress("bytes 20 NA 0 NA").unwrap().total_bytes, None);
-        assert!(progress("bytes NA").is_none());
         assert_eq!(
-            progress("processing").unwrap().status,
+            Transfer::default()
+                .progress("bytes 20 NA 0 NA")
+                .unwrap()
+                .total_bytes,
+            None
+        );
+        assert!(Transfer::default().progress("bytes NA").is_none());
+        assert_eq!(
+            Transfer::default().progress("processing").unwrap().status,
             TaskStatus::PostProcessing
         );
+    }
+
+    #[test]
+    fn split_streams_share_one_counter() {
+        let mut t = Transfer::default();
+        t.progress("streams 100 NA NA 20 a");
+        let p = t.progress("bytes 100 100 10 0 NA v").unwrap();
+        assert_eq!(
+            (p.total_bytes, p.eta_secs, p.estimated),
+            (Some(120), Some(2), true)
+        );
+        assert!(p.normalized_fraction().unwrap() < 1.);
+        let p = t.progress("bytes 5 21 10 2 NA a").unwrap();
+        assert_eq!(
+            (p.downloaded_bytes, p.total_bytes, p.estimated),
+            (105, Some(121), false)
+        );
+        assert_eq!(t.progress("processing").unwrap().downloaded_bytes, 105);
+        t.progress("streams NA NA NA NA a");
+        let p = t.progress("bytes 100 100 10 0 NA v").unwrap();
+        assert_eq!((p.total_bytes, p.eta_secs), (None, None));
     }
 
     #[test]

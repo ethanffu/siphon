@@ -23,9 +23,9 @@ Siphon wraps [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https:/
 
 ## Using Siphon
 
-1. In **Download**, paste one HTTP(S) media URL and choose **Analyze**. Pick a video quality or leave the default for the best available video with audio. Separate streams merge into MKV. A combined stream keeps its original container.
+1. In **Download**, paste one HTTP(S) media URL. **Save as** offers **Video** and audio formats immediately. Choose **Analyze** for a preview and select **Best quality** or a specific video stream. The menu shows the source container followed by the output container when they differ. Separate streams merge into MKV. A combined stream keeps its original container.
 2. To save only the audio, choose MP3, FLAC, M4A or Opus under **Save as**. Siphon prefers an audio stream and falls back to extracting from a combined stream.
-3. Choose the output folder and click **Add to queue**. Progress follows the current stream, so it can restart when the audio begins. **Cancel** stops the operation. Existing files are preserved. Pick another folder to save a second copy.
+3. Choose the output folder and click **Add to queue**. The queue combines video and audio transfer progress. ≈ marks estimates and — marks unknown values. Transfer sizes can differ from the final file after merging or conversion. **Cancel** stops the operation. Existing files are preserved. Pick another folder to save a second copy.
 4. In **Local Media**, select a file and an audio format, or choose **Combine tracks (MKV)** and provide a separate audio file. Click **Add to queue**. Output names use the input stem and either the audio extension or `-mux.mkv`.
 
 5. Repeat for more jobs. **Queue** shows each submission with its own settings, status and progress. **Retry** puts a failed or cancelled job at the back with the same settings. **Show in folder** reveals a saved file. **Clear finished** removes completed, failed and cancelled entries and leaves files intact. Closing with unfinished work asks before cancelling it. Nothing resumes after exit.

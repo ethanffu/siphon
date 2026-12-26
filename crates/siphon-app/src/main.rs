@@ -2,8 +2,10 @@
 
 mod app;
 mod flow;
+mod formats;
 mod language;
 mod preferences;
+mod preview;
 mod session;
 mod setup;
 mod window;
