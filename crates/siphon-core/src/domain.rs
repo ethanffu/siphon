@@ -221,7 +221,7 @@ pub struct DownloadRequest {
     pub cookies_file: Option<PathBuf>,
 }
 
-/// Persistent user configuration for Siphon.
+/// Session configuration. Only preference fields are serialized.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     /// Default directory where downloaded media files are saved.
@@ -233,10 +233,13 @@ pub struct AppConfig {
     /// Maximum number of concurrent downloads in the queue.
     pub max_concurrent_downloads: usize,
     /// Optional HTTP/HTTPS/SOCKS5 proxy URL forwarded to `yt-dlp`.
+    #[serde(skip)]
     pub proxy_url: Option<String>,
     /// Optional browser name used to load session cookies automatically.
+    #[serde(skip)]
     pub cookies_from_browser: Option<String>,
     /// Optional explicit Netscape `cookies.txt` file path.
+    #[serde(skip)]
     pub cookies_file: Option<PathBuf>,
     /// Optional manual UI locale override (`None` follows system locale).
     pub locale_override: Option<Locale>,

@@ -1,4 +1,4 @@
-//! One active operation per tab. Only plain data crosses the GTK thread boundary.
+//! Media forms and independent analysis. Only plain data crosses the GTK thread boundary.
 use gtk4::{self as gtk, gio, glib};
 use libadwaita::{self as adw, prelude::*};
 use siphon_core::{
@@ -9,7 +9,7 @@ use siphon_core::{
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use tokio::sync::mpsc;
 
-const AUDIO: [AudioFormat; 4] = [
+pub const AUDIO: [AudioFormat; 4] = [
     AudioFormat::Mp3,
     AudioFormat::Flac,
     AudioFormat::M4a,
@@ -17,9 +17,10 @@ const AUDIO: [AudioFormat; 4] = [
 ];
 const BROWSERS: [&str; 5] = ["firefox", "chromium", "chrome", "brave", "edge"];
 
-enum Job {
+#[derive(Clone)]
+pub enum Job {
     Probe(String, AppConfig),
-    Download(DownloadRequest),
+    Download(DownloadRequest, Option<String>),
     Local {
         input: PathBuf,
         audio: Option<PathBuf>,
@@ -27,7 +28,7 @@ enum Job {
         format: AudioFormat,
     },
 }
-enum Outcome {
+pub enum Outcome {
     Analyzed(MediaItem),
     Saved(PathBuf),
 }
@@ -50,7 +51,7 @@ impl Job {
         };
         match self {
             Self::Probe(url, c) => remote()?.probe(&url, &c).await.map(Outcome::Analyzed),
-            Self::Download(r) => remote()?.download(&r, progress).await.map(Outcome::Saved),
+            Self::Download(r, _) => remote()?.download(&r, progress).await.map(Outcome::Saved),
             Self::Local {
                 input,
                 audio,
@@ -91,7 +92,7 @@ impl Job {
     }
 }
 
-fn entry(group: &adw::PreferencesGroup, tr: Translator, key: K) -> adw::EntryRow {
+pub fn entry(group: &adw::PreferencesGroup, tr: Translator, key: K) -> adw::EntryRow {
     let row = adw::EntryRow::builder().title(tr.get(key)).build();
     group.add(&row);
     if matches!(key, K::Destination | K::Cookies | K::Input | K::AudioInput) {
@@ -120,9 +121,11 @@ fn entry(group: &adw::PreferencesGroup, tr: Translator, key: K) -> adw::EntryRow
     }
     row
 }
-fn choice(group: &adw::PreferencesGroup, title: &str, options: &[&str]) -> adw::ComboRow {
+pub fn choice(group: &adw::PreferencesGroup, title: &str, options: &[&str]) -> adw::ComboRow {
     let row = adw::ComboRow::builder()
         .title(title)
+        .use_subtitle(true)
+        .use_markup(false)
         .model(&gtk::StringList::new(options))
         .build();
     group.add(&row);
@@ -132,12 +135,14 @@ fn choice(group: &adw::PreferencesGroup, title: &str, options: &[&str]) -> adw::
 struct Quality {
     row: adw::ComboRow,
     ids: Rc<RefCell<Vec<String>>>,
+    title: Rc<RefCell<Option<String>>>,
 }
 impl Quality {
     fn update(&self, tr: Translator, item: Option<MediaItem>) {
         let options = gtk::StringList::new(&[tr.get(K::Best)]);
         let mut ids = self.ids.borrow_mut();
         ids.clear();
+        self.title.replace(item.as_ref().map(|m| m.title.clone()));
         if let Some(item) = item {
             for f in item.formats.into_iter().rev().filter(|f| f.has_video()) {
                 options.append(&format!(
@@ -162,97 +167,55 @@ impl Quality {
     }
 }
 
-#[derive(Clone)]
-struct Feedback {
-    tr: Translator,
-    app: glib::WeakRef<adw::Application>,
-    group: glib::WeakRef<adw::PreferencesGroup>,
-    cancel: gtk::Button,
-    token: Rc<RefCell<Cancellation>>,
-    bar: gtk::ProgressBar,
-    label: gtk::Label,
-    quality: Quality,
+pub async fn run(
+    job: Job,
+    token: Cancellation,
+    mut report: impl FnMut(DownloadProgress),
+) -> Result<Outcome> {
+    let (tx, mut rx) = mpsc::channel(8);
+    let (done, result) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().spawn(move || {
+        let progress = Box::new(move |p| {
+            let _ = tx.try_send(p);
+        });
+        let output = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(SiphonError::from)
+            .and_then(|rt| rt.block_on(job.execute(token, progress)));
+        let _ = done.send(output);
+    })?;
+    while let Some(p) = rx.recv().await {
+        report(p)
+    }
+    result
+        .await
+        .unwrap_or(Err(SiphonError::InvalidInput(K::Failed)))
 }
-impl Feedback {
-    fn start(&self, job: Job) {
-        let (Some(group), Some(app)) = (self.group.upgrade(), self.app.upgrade()) else {
-            return;
-        };
-        group.set_sensitive(false);
-        self.cancel.set_sensitive(true);
-        self.label.set_text(self.tr.get(K::Working));
-        self.bar.set_fraction(0.);
-        let token = Cancellation::default();
-        self.token.replace(token.clone());
-        let (tx, mut rx) = mpsc::channel(8);
-        let (done, result) = tokio::sync::oneshot::channel();
-        let hold = app.hold();
-        std::thread::spawn(move || {
-            let progress = Box::new(move |p| {
-                let _ = tx.try_send(p);
-            });
-            let output = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(SiphonError::from)
-                .and_then(|rt| rt.block_on(job.execute(token, progress)));
-            let _ = done.send(output);
-        });
-        let ui = self.clone();
-        glib::spawn_future_local(async move {
-            let _hold = hold;
-            while let Some(p) = rx.recv().await {
-                ui.label
-                    .set_text(ui.tr.get(if p.status == TaskStatus::Downloading {
-                        K::Saving
-                    } else {
-                        K::Processing
-                    }));
-                if let Some(f) = p.normalized_fraction() {
-                    ui.bar.set_fraction(f);
-                } else {
-                    ui.bar.pulse();
-                }
-            }
-            let tr = ui.tr;
-            let message = match result.await {
-                Ok(Ok(Outcome::Analyzed(item))) => {
-                    let title = item.title.clone();
-                    ui.quality.update(tr, Some(item));
-                    title
-                }
-                Ok(Ok(Outcome::Saved(path))) => {
-                    ui.bar.set_fraction(1.);
-                    format!("{} · {}", tr.get(K::Saved), path.display())
-                }
-                Ok(Err(SiphonError::Cancelled)) => tr.get(K::Stopped).into(),
-                Ok(Err(SiphonError::AlreadyExists)) => tr.get(K::Collision).into(),
-                Ok(Err(SiphonError::InvalidUrl)) => tr.get(K::BadUrl).into(),
-                Ok(Err(SiphonError::InvalidInput(key))) => tr.get(key).into(),
-                Ok(Err(
-                    SiphonError::ProcessFailed { tool, hint, .. }
-                    | SiphonError::ParseError {
-                        tool,
-                        details: hint,
-                    },
-                )) => format!("{tool} · {}", tr.get(hint)),
-                Ok(Err(SiphonError::MissingDependency { tool })) => {
-                    format!("{tool} · {}", tr.get(K::DependencyMissing))
-                }
-                Ok(Err(SiphonError::Io { source, .. })) => {
-                    format!("{} · {source}", tr.get(K::CheckFiles))
-                }
-                Err(_) => tr.get(K::Failed).into(),
-            };
-            ui.label.set_text(&message);
-            ui.cancel.set_sensitive(false);
-            group.set_sensitive(true);
-        });
+pub fn error(tr: Translator, e: SiphonError) -> String {
+    match e {
+        SiphonError::Cancelled => tr.get(K::Stopped).into(),
+        SiphonError::AlreadyExists => tr.get(K::Collision).into(),
+        SiphonError::InvalidUrl => tr.get(K::BadUrl).into(),
+        SiphonError::InvalidInput(key) => tr.get(key).into(),
+        SiphonError::ProcessFailed { tool, hint, .. }
+        | SiphonError::ParseError {
+            tool,
+            details: hint,
+        } => format!("{tool} · {}", tr.get(hint)),
+        SiphonError::MissingDependency { tool } => {
+            format!("{tool} · {}", tr.get(K::DependencyMissing))
+        }
+        SiphonError::Io { .. } => tr.get(K::CheckFiles).into(),
     }
 }
-
-pub fn page(tr: Translator, app: &adw::Application, local: bool) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::new();
+pub fn populate(
+    page: &adw::PreferencesPage,
+    tr: Translator,
+    session: Rc<crate::session::Session>,
+    defaults: &AppConfig,
+    local: bool,
+) {
     let group = adw::PreferencesGroup::builder()
         .title(tr.get(if local { K::Local } else { K::DownloadTitle }))
         .build();
@@ -267,63 +230,33 @@ pub fn page(tr: Translator, app: &adw::Application, local: bool) -> adw::Prefere
     let quality = Quality {
         row: choice(&group, tr.get(K::Quality), &[tr.get(K::Best)]),
         ids: Default::default(),
+        title: Default::default(),
     };
     let audio = entry(&group, tr, K::AudioInput);
     audio.set_visible(false);
     quality.row.set_visible(!local);
-    if local {
-        mode.set_selected(1);
-    }
+
     let dependent = if local {
         audio.clone().upcast::<gtk::Widget>()
     } else {
         quality.row.clone().upcast()
     };
     mode.connect_selected_notify(move |row| dependent.set_visible(row.selected() == 0));
+    if local || defaults.default_mode == DownloadMode::AudioExtract {
+        mode.set_selected(audio_index(defaults) + 1);
+    }
     let folder = entry(&group, tr, K::Destination);
-    folder.set_text(&AppConfig::default().output_dir.to_string_lossy());
+    folder.set_text(&defaults.output_dir.to_string_lossy());
 
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let start = gtk::Button::with_label(tr.get(if local {
-        K::Start
-    } else {
-        K::DownloadActionLabel
-    }));
+    let start = gtk::Button::with_label(tr.get(K::Add));
     start.add_css_class("suggested-action");
     start.set_hexpand(true);
-    group.add(&actions);
-    let feedback = adw::PreferencesGroup::new();
-    page.add(&feedback);
-    let cancel = gtk::Button::with_label(tr.get(K::Cancel));
-    cancel.set_sensitive(false);
-    let token = Rc::new(RefCell::new(Cancellation::default()));
-    let current = token.clone();
-    cancel.connect_clicked(move |_| current.borrow().cancel());
-    let current = token.clone();
-    page.connect_unrealize(move |_| current.borrow().cancel());
-    let label = gtk::Label::builder()
-        .wrap(true)
-        .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .selectable(true)
-        .build();
-    let bar = gtk::ProgressBar::new();
-    feedback.add(&label);
-    feedback.add(&bar);
-    feedback.add(&cancel);
-    let ui = Feedback {
-        tr,
-        app: app.downgrade(),
-        group: group.downgrade(),
-        cancel,
-        token,
-        bar,
-        label,
-        quality: quality.clone(),
-    };
+
     if local {
         start.connect_clicked(move |_| {
             let index = mode.selected() as usize;
-            ui.start(Job::Local {
+            session.submit(Job::Local {
                 input: input.text().as_str().into(),
                 audio: (index == 0).then(|| audio.text().as_str().into()),
                 folder: folder.text().as_str().into(),
@@ -353,31 +286,81 @@ pub fn page(tr: Translator, app: &adw::Application, local: bool) -> adw::Prefere
         input.connect_changed(move |_| reset.update(tr, None));
         let probe = gtk::Button::with_label(tr.get(K::Probe));
         actions.append(&probe);
-        let analyze = ui.clone();
+        let feedback = adw::PreferencesGroup::new();
+        page.add(&feedback);
+        let label = gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .selectable(true)
+            .build();
+        feedback.add(&label);
+        let result_label = label.clone();
+        input.connect_changed(move |_| result_label.set_text(""));
+        let cancel = gtk::Button::with_label(tr.get(K::Cancel));
+        cancel.set_visible(false);
+        feedback.add(&cancel);
+        let manager = session.clone();
+        cancel.connect_clicked(move |_| manager.cancel_probe());
+        let manager = session.clone();
         let url = input.clone();
         let settings = config.clone();
+        let formats = quality.clone();
+        let weak = group.downgrade();
         probe.connect_clicked(move |_| {
-            analyze.start(Job::Probe(url.text().trim().into(), settings()))
+            let Some(group) = weak.upgrade() else { return };
+            let token = manager.begin_probe();
+            group.set_sensitive(false);
+            label.set_text(tr.get(K::Working));
+            cancel.set_visible(true);
+            let job = Job::Probe(url.text().trim().into(), settings());
+            let (manager, formats, label, cancel) = (
+                manager.clone(),
+                formats.clone(),
+                label.clone(),
+                cancel.clone(),
+            );
+            glib::spawn_future_local(async move {
+                match run(job, token, |_| {}).await {
+                    Ok(Outcome::Analyzed(item)) => {
+                        label.set_text(&item.title);
+                        formats.update(tr, Some(item));
+                    }
+                    Err(e) => label.set_text(&error(tr, e)),
+                    _ => unreachable!(),
+                }
+                group.set_sensitive(true);
+                cancel.set_visible(false);
+                manager.end_probe();
+            });
         });
         start.connect_clicked(move |_| {
             let c = config();
             let index = mode.selected() as usize;
-            ui.start(Job::Download(DownloadRequest {
-                url: input.text().trim().into(),
-                mode: if index == 0 {
-                    DownloadMode::Video
-                } else {
-                    DownloadMode::AudioExtract
+            session.submit(Job::Download(
+                DownloadRequest {
+                    url: input.text().trim().into(),
+                    mode: if index == 0 {
+                        DownloadMode::Video
+                    } else {
+                        DownloadMode::AudioExtract
+                    },
+                    audio_format: AUDIO[index.saturating_sub(1)],
+                    format_selector: quality.selected(),
+                    output_dir: c.output_dir,
+                    cookies_file: c.cookies_file,
+                    cookies_from_browser: c.cookies_from_browser,
+                    proxy_url: c.proxy_url,
                 },
-                audio_format: AUDIO[index.saturating_sub(1)],
-                format_selector: quality.selected(),
-                output_dir: c.output_dir,
-                cookies_file: c.cookies_file,
-                cookies_from_browser: c.cookies_from_browser,
-                proxy_url: c.proxy_url,
-            }));
+                quality.title.borrow().clone(),
+            ));
         });
     }
     actions.append(&start);
-    page
+    group.add(&actions);
+}
+pub fn audio_index(c: &AppConfig) -> u32 {
+    AUDIO
+        .iter()
+        .position(|f| *f == c.default_audio_format)
+        .unwrap() as u32
 }

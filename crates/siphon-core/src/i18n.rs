@@ -91,6 +91,30 @@ impl Locale {
 /// Compile-time-checked translation keys shared across the application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextKey {
+    Preferences,
+    Language,
+    System,
+    Defaults,
+    Format,
+    Limit,
+    Apply,
+    Restart,
+    InvalidFolder,
+    SaveError,
+    Add,
+    Added,
+    Clear,
+    Pending,
+    Stopping,
+    Retry,
+    Reveal,
+    RevealError,
+    QuitTitle,
+    QuitBody,
+    Keep,
+    Quit,
+    Menu,
+    AudioOnly,
     Probe,
     Best,
     Quality,
@@ -163,6 +187,30 @@ impl TextKey {
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[
+            Self::Preferences,
+            Self::Language,
+            Self::System,
+            Self::Defaults,
+            Self::Format,
+            Self::Limit,
+            Self::Apply,
+            Self::Restart,
+            Self::InvalidFolder,
+            Self::SaveError,
+            Self::Add,
+            Self::Added,
+            Self::Clear,
+            Self::Pending,
+            Self::Stopping,
+            Self::Retry,
+            Self::Reveal,
+            Self::RevealError,
+            Self::QuitTitle,
+            Self::QuitBody,
+            Self::Keep,
+            Self::Quit,
+            Self::Menu,
+            Self::AudioOnly,
             Self::Probe,
             Self::Best,
             Self::Quality,
@@ -236,6 +284,64 @@ impl TextKey {
 #[must_use]
 pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
     match (locale, key) {
+        (Locale::En, TextKey::AudioOnly) => "Audio only",
+        (Locale::ZhCn, TextKey::AudioOnly) => "仅音频",
+        (Locale::En, TextKey::Menu) => "Main menu",
+        (Locale::ZhCn, TextKey::Menu) => "主菜单",
+        (Locale::En, TextKey::Quit) => "Cancel and close",
+        (Locale::ZhCn, TextKey::Quit) => "取消任务并关闭",
+        (Locale::En, TextKey::Keep) => "Keep working",
+        (Locale::ZhCn, TextKey::Keep) => "继续运行",
+        (Locale::En, TextKey::QuitBody) => {
+            "Closing stops analysis and cancels running and waiting jobs. The queue is only kept for this session."
+        }
+        (Locale::ZhCn, TextKey::QuitBody) => {
+            "关闭会停止解析并取消正在运行和等待中的任务。队列仅在本次会话中保留。"
+        }
+        (Locale::En, TextKey::QuitTitle) => "Cancel unfinished work?",
+        (Locale::ZhCn, TextKey::QuitTitle) => "取消未完成的任务？",
+        (Locale::En, TextKey::RevealError) => "Could not open the output folder.",
+        (Locale::ZhCn, TextKey::RevealError) => "无法打开输出文件夹。",
+        (Locale::En, TextKey::Reveal) => "Show in folder",
+        (Locale::ZhCn, TextKey::Reveal) => "在文件夹中显示",
+        (Locale::En, TextKey::Retry) => "Retry",
+        (Locale::ZhCn, TextKey::Retry) => "重试",
+        (Locale::En, TextKey::Stopping) => "Cancelling…",
+        (Locale::ZhCn, TextKey::Stopping) => "正在取消…",
+        (Locale::En, TextKey::Pending) => "Waiting",
+        (Locale::ZhCn, TextKey::Pending) => "等待中",
+        (Locale::En, TextKey::Clear) => "Clear finished",
+        (Locale::ZhCn, TextKey::Clear) => "清除已结束的任务",
+        (Locale::En, TextKey::Added) => "Added to queue",
+        (Locale::ZhCn, TextKey::Added) => "已加入队列",
+        (Locale::En, TextKey::Add) => "Add to queue",
+        (Locale::ZhCn, TextKey::Add) => "加入队列",
+        (Locale::En, TextKey::SaveError) => {
+            "Could not save preferences. Check your configuration folder."
+        }
+        (Locale::ZhCn, TextKey::SaveError) => "无法保存偏好设置，请检查配置文件夹。",
+        (Locale::En, TextKey::InvalidFolder) => {
+            "Choose an existing writable folder using an absolute path."
+        }
+        (Locale::ZhCn, TextKey::InvalidFolder) => "请选择可写的现有文件夹，并使用绝对路径。",
+        (Locale::En, TextKey::Restart) => {
+            "Concurrency changes immediately. Other defaults apply at next launch."
+        }
+        (Locale::ZhCn, TextKey::Restart) => "并行任务数立即生效，其他设置在下次启动时生效。",
+        (Locale::En, TextKey::Apply) => "Save preferences",
+        (Locale::ZhCn, TextKey::Apply) => "保存偏好设置",
+        (Locale::En, TextKey::Limit) => "Concurrent jobs",
+        (Locale::ZhCn, TextKey::Limit) => "并行任务数",
+        (Locale::En, TextKey::Format) => "Audio format",
+        (Locale::ZhCn, TextKey::Format) => "音频格式",
+        (Locale::En, TextKey::Defaults) => "Defaults",
+        (Locale::ZhCn, TextKey::Defaults) => "默认设置",
+        (Locale::En, TextKey::System) => "System default",
+        (Locale::ZhCn, TextKey::System) => "跟随系统",
+        (Locale::En, TextKey::Language) => "Language",
+        (Locale::ZhCn, TextKey::Language) => "语言",
+        (Locale::En, TextKey::Preferences) => "Preferences",
+        (Locale::ZhCn, TextKey::Preferences) => "偏好设置",
         (Locale::En, TextKey::Probe) => "Analyze",
         (Locale::ZhCn, TextKey::Probe) => "解析",
         (Locale::En, TextKey::Best) => "Best video with audio",
@@ -395,14 +501,14 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::En, TextKey::AudioFormatsGroupTitle) => "Supported Audio Formats",
         (Locale::ZhCn, TextKey::AudioFormatsGroupTitle) => "支持的音频格式",
 
-        (Locale::En, TextKey::QueueTitle) => "Download Queue",
-        (Locale::ZhCn, TextKey::QueueTitle) => "下载队列",
+        (Locale::En, TextKey::QueueTitle) => "No jobs yet",
+        (Locale::ZhCn, TextKey::QueueTitle) => "暂无任务",
 
         (Locale::En, TextKey::QueueEmptyDescription) => {
-            "Queue controls are planned for M3. Follow progress in the tab where you started."
+            "Add a download or local media job to see its progress here."
         }
         (Locale::ZhCn, TextKey::QueueEmptyDescription) => {
-            "任务队列将在 M3 中提供。请在启动任务的选项卡中查看进度。"
+            "添加下载或本地媒体任务后，即可在此查看进度。"
         }
 
         (Locale::En, TextKey::AboutComments) => {

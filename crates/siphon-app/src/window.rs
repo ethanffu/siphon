@@ -11,14 +11,18 @@ use siphon_core::i18n::{TextKey, Translator};
 use crate::app::{APP_ID, REPOSITORY_URL};
 
 /// Builds the main Siphon application window.
-pub fn build_main_window(app: &adw::Application, tr: Translator) -> adw::ApplicationWindow {
+pub fn build_main_window(
+    app: &adw::Application,
+    tr: Translator,
+    defaults: siphon_core::AppConfig,
+) -> adw::ApplicationWindow {
     let stack = adw::ViewStack::new();
     stack.set_vexpand(true);
 
     let deps_report = deps::locate_all();
 
-    let download_view = flow::page(tr, app, false);
-    add_dependencies(&download_view, tr, &deps_report);
+    let overlay = adw::ToastOverlay::new();
+    let download_view = adw::PreferencesPage::new();
     let download_page = stack.add_titled_with_icon(
         &download_view,
         Some("download"),
@@ -27,7 +31,7 @@ pub fn build_main_window(app: &adw::Application, tr: Translator) -> adw::Applica
     );
     download_page.set_needs_attention(false);
 
-    let audio_view = flow::page(tr, app, true);
+    let audio_view = adw::PreferencesPage::new();
     stack.add_titled_with_icon(
         &audio_view,
         Some("audio"),
@@ -35,25 +39,23 @@ pub fn build_main_window(app: &adw::Application, tr: Translator) -> adw::Applica
         "audio-x-generic-symbolic",
     );
 
-    let queue_view = build_queue_view(tr);
-    stack.add_titled_with_icon(
-        &queue_view,
-        Some("queue"),
-        tr.get(TextKey::TabQueue),
-        "view-list-symbolic",
-    );
-
+    let session = crate::session::Session::new(&stack, &overlay, tr, defaults.clone());
+    flow::populate(&download_view, tr, session.clone(), &defaults, false);
+    add_dependencies(&download_view, tr, &deps_report);
+    flow::populate(&audio_view, tr, session.clone(), &defaults, true);
     let header_switcher = adw::ViewSwitcher::builder()
         .stack(&stack)
         .policy(adw::ViewSwitcherPolicy::Wide)
         .build();
 
     let menu = gio::Menu::new();
+    menu.append(Some(tr.get(TextKey::Preferences)), Some("win.preferences"));
     menu.append(Some(tr.get(TextKey::MenuAbout)), Some("win.about"));
 
     let menu_button = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .menu_model(&menu)
+        .tooltip_text(tr.get(TextKey::Menu))
         .primary(true)
         .build();
 
@@ -69,7 +71,8 @@ pub fn build_main_window(app: &adw::Application, tr: Translator) -> adw::Applica
 
     let toolbar_view = adw::ToolbarView::new();
     toolbar_view.add_top_bar(&header_bar);
-    toolbar_view.set_content(Some(&stack));
+    overlay.set_child(Some(&stack));
+    toolbar_view.set_content(Some(&overlay));
     toolbar_view.add_bottom_bar(&bottom_switcher);
 
     let window = adw::ApplicationWindow::builder()
@@ -94,6 +97,16 @@ pub fn build_main_window(app: &adw::Application, tr: Translator) -> adw::Applica
     breakpoint.add_setter(&header_bar, "title-widget", Some(&header_title.to_value()));
     window.add_breakpoint(breakpoint);
 
+    session.guard_close(&window);
+    let preferences = gio::SimpleAction::new("preferences", None);
+    let weak = window.downgrade();
+    preferences.connect_activate(move |_, _| {
+        if let Some(win) = weak.upgrade() {
+            crate::preferences::show(&win, tr, session.clone())
+        }
+    });
+    window.add_action(&preferences);
+    app.set_accels_for_action("win.preferences", &["<Control>comma"]);
     let about_action = gio::SimpleAction::new("about", None);
     let window_weak = window.downgrade();
     about_action.connect_activate(move |_, _| {
@@ -155,14 +168,6 @@ fn build_dependency_row(
 
     row.add_suffix(&badge);
     row
-}
-
-fn build_queue_view(tr: Translator) -> adw::StatusPage {
-    adw::StatusPage::builder()
-        .icon_name("view-list-symbolic")
-        .title(tr.get(TextKey::QueueTitle))
-        .description(tr.get(TextKey::QueueEmptyDescription))
-        .build()
 }
 
 fn show_about_dialog(parent: &adw::ApplicationWindow, tr: Translator) {

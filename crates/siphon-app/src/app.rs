@@ -3,7 +3,7 @@
 use adw::prelude::*;
 use gtk4::glib;
 use libadwaita as adw;
-use siphon_core::i18n::Translator;
+use siphon_core::{Locale, Translator, config};
 
 use crate::window;
 
@@ -15,8 +15,6 @@ pub const REPOSITORY_URL: &str = "https://github.com/ethanffu/siphon";
 
 /// Initializes and runs the GTK4 + libadwaita application.
 pub fn run() -> glib::ExitCode {
-    let translator = Translator::from_system();
-
     let app = adw::Application::builder().application_id(APP_ID).build();
 
     app.connect_startup(|_| {
@@ -30,7 +28,9 @@ pub fn run() -> glib::ExitCode {
             return;
         }
 
-        let main_window = window::build_main_window(app, translator);
+        let defaults = config::load();
+        let translator = Translator::new(defaults.locale_override.unwrap_or_else(Locale::detect));
+        let main_window = window::build_main_window(app, translator, defaults);
         main_window.present();
     });
 

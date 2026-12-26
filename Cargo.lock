@@ -805,6 +805,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "siphon-core",
+ "tempfile",
  "tokio",
 ]
 
