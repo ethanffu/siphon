@@ -1,8 +1,22 @@
 //! Analysis feedback. Thumbnail requests are bounded and never receive cookies.
 use crate::language::duration;
+use crate::metadata::join;
 use gtk4::{self as gtk, gdk, glib, prelude::*};
 use siphon_core::MediaItem;
 use std::time::Duration;
+
+fn info_line(item: &MediaItem) -> String {
+    let platform = match item.platform.as_deref().unwrap_or("—") {
+        "Youtube" => "YouTube",
+        "BiliBili" => "Bilibili",
+        s => s,
+    };
+    join([
+        item.uploader.as_deref().unwrap_or("—").to_owned(),
+        platform.to_owned(),
+        duration(item.duration_secs),
+    ])
+}
 
 fn thumbnail(url: &str, proxy: Option<&str>) -> Option<image::RgbaImage> {
     let url = url
@@ -134,17 +148,7 @@ impl Preview {
     }
     pub fn show(&self, item: &MediaItem, proxy: Option<String>) {
         self.title.set_text(&item.title);
-        let platform = match item.platform.as_deref().unwrap_or("—") {
-            "Youtube" => "YouTube",
-            "BiliBili" => "Bilibili",
-            s => s,
-        };
-        self.info.set_text(&format!(
-            "{}  ·  {}  ·  {}",
-            item.uploader.as_deref().unwrap_or("—"),
-            platform,
-            duration(item.duration_secs)
-        ));
+        self.info.set_text(&info_line(item));
         self.stack.set_visible_child_name("result");
         let Some(url) = item.thumbnail_url.clone() else {
             return;
@@ -175,5 +179,26 @@ impl Preview {
                 stack.set_visible_child(&view)
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_info_uses_single_space_separator() {
+        let item = MediaItem {
+            id: "x".into(),
+            url: String::new(),
+            title: "City lights".into(),
+            platform: Some("Youtube".into()),
+            uploader: Some("Studio".into()),
+            duration_secs: Some(756),
+            thumbnail_url: None,
+            formats: vec![],
+        };
+        assert_eq!(info_line(&item), "Studio · YouTube · 12:36");
+        assert!(!info_line(&item).contains("  ·  "));
     }
 }

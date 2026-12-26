@@ -120,6 +120,7 @@ pub enum TextKey {
     Quit,
     Menu,
     DropHere,
+    MediaFile,
     Or,
     ChooseFile,
     ChangeFile,
@@ -145,7 +146,8 @@ pub enum TextKey {
     Probe,
     Analyzing,
     Eta,
-    Mode,
+    OutputFormat,
+    DownloadFormat,
     Video,
     Destination,
     Proxy,
@@ -188,7 +190,6 @@ pub enum TextKey {
     DependencyFoundUserManaged,
     DependencyFoundSystemPath,
     DependencyMissing,
-    AudioExtractTitle,
     QueueTitle,
     QueueEmptyDescription,
     AboutComments,
@@ -228,6 +229,7 @@ impl TextKey {
             Self::Quit,
             Self::Menu,
             Self::DropHere,
+            Self::MediaFile,
             Self::Or,
             Self::ChooseFile,
             Self::ChangeFile,
@@ -253,7 +255,8 @@ impl TextKey {
             Self::Probe,
             Self::Analyzing,
             Self::Eta,
-            Self::Mode,
+            Self::OutputFormat,
+            Self::DownloadFormat,
             Self::Video,
             Self::Destination,
             Self::Proxy,
@@ -296,7 +299,6 @@ impl TextKey {
             Self::DependencyFoundUserManaged,
             Self::DependencyFoundSystemPath,
             Self::DependencyMissing,
-            Self::AudioExtractTitle,
             Self::QueueTitle,
             Self::QueueEmptyDescription,
             Self::AboutComments,
@@ -312,9 +314,11 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::ZhCn, TextKey::Audio) => "音频",
         (Locale::En, TextKey::DropHere) => "Drop a media file here",
         (Locale::ZhCn, TextKey::DropHere) => "将媒体文件拖到此处",
+        (Locale::En, TextKey::MediaFile) => "Media file",
+        (Locale::ZhCn, TextKey::MediaFile) => "媒体文件",
         (Locale::En, TextKey::Or) => "or",
         (Locale::ZhCn, TextKey::Or) => "或",
-        (Locale::En, TextKey::ChooseFile) => "Choose File",
+        (Locale::En, TextKey::ChooseFile) => "Choose file",
         (Locale::ZhCn, TextKey::ChooseFile) => "选择文件",
         (Locale::En, TextKey::ChangeFile) => "Choose another file",
         (Locale::ZhCn, TextKey::ChangeFile) => "选择其他文件",
@@ -357,9 +361,9 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         }
         (Locale::ZhCn, TextKey::Estimate) => "预计传输大小，最终文件大小可能不同。",
         (Locale::En, TextKey::Filename) => "Output name",
-        (Locale::ZhCn, TextKey::Filename) => "输出文件名",
-        (Locale::En, TextKey::InvalidName) => "Enter a file name without a folder path.",
-        (Locale::ZhCn, TextKey::InvalidName) => "请输入不包含路径的文件名。",
+        (Locale::ZhCn, TextKey::Filename) => "输出名称",
+        (Locale::En, TextKey::InvalidName) => "Enter an output name without a folder path.",
+        (Locale::ZhCn, TextKey::InvalidName) => "请输入不包含文件夹路径的输出名称。",
         (Locale::En, TextKey::Install) => "Install the missing tool on PATH and retry.",
         (Locale::ZhCn, TextKey::Install) => "请在系统 PATH 中安装缺少的工具后重试。",
         (Locale::En, TextKey::WriteError) => "Cannot save here. Try another writable local folder.",
@@ -442,8 +446,10 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::ZhCn, TextKey::Analyzing) => "解析中…",
         (Locale::En, TextKey::Eta) => "ETA",
         (Locale::ZhCn, TextKey::Eta) => "剩余时间",
-        (Locale::En, TextKey::Mode) => "Save as",
-        (Locale::ZhCn, TextKey::Mode) => "保存为",
+        (Locale::En, TextKey::OutputFormat) => "Output format",
+        (Locale::ZhCn, TextKey::OutputFormat) => "输出格式",
+        (Locale::En, TextKey::DownloadFormat) => "Download format",
+        (Locale::ZhCn, TextKey::DownloadFormat) => "下载格式",
         (Locale::En, TextKey::Video) => "Video",
         (Locale::ZhCn, TextKey::Video) => "视频",
         (Locale::En, TextKey::Destination) => "Output folder",
@@ -475,7 +481,7 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
         (Locale::En, TextKey::Collision) => {
             "File already exists. Choose another name or output folder."
         }
-        (Locale::ZhCn, TextKey::Collision) => "文件已存在，请更改文件名或输出文件夹。",
+        (Locale::ZhCn, TextKey::Collision) => "文件已存在，请更改输出名称或输出文件夹。",
         (Locale::En, TextKey::BadUrl) => "Enter an HTTP or HTTPS media URL.",
         (Locale::ZhCn, TextKey::BadUrl) => "请输入 HTTP 或 HTTPS 媒体链接。",
         (Locale::En, TextKey::OutputExtension) => "Choose a matching output extension.",
@@ -548,9 +554,6 @@ pub const fn tr(locale: Locale, key: TextKey) -> &'static str {
 
         (Locale::En, TextKey::DependencyMissing) => "Not found",
         (Locale::ZhCn, TextKey::DependencyMissing) => "未检测到",
-
-        (Locale::En, TextKey::AudioExtractTitle) => "Extract Audio",
-        (Locale::ZhCn, TextKey::AudioExtractTitle) => "提取音频",
 
         (Locale::En, TextKey::QueueTitle) => "No jobs yet",
         (Locale::ZhCn, TextKey::QueueTitle) => "暂无任务",
@@ -675,5 +678,60 @@ mod tests {
         assert_eq!(zh.locale().code(), "zh_CN");
         assert_eq!(zh.get(TextKey::TabDownload), "视频下载");
         assert_eq!(en.get(TextKey::TabDownload), "Download");
+    }
+
+    #[test]
+    fn terminology_is_unified_across_locales() {
+        let en = Translator::new(Locale::En);
+        let zh = Translator::new(Locale::ZhCn);
+
+        for (key, en_text, zh_text) in [
+            (TextKey::UrlEntryTitle, "Media URL", "媒体链接"),
+            (TextKey::MediaFile, "Media file", "媒体文件"),
+            (TextKey::OutputFormat, "Output format", "输出格式"),
+            (TextKey::DownloadFormat, "Download format", "下载格式"),
+            (TextKey::Format, "Audio format", "音频格式"),
+            (TextKey::Filename, "Output name", "输出名称"),
+            (
+                TextKey::InvalidName,
+                "Enter an output name without a folder path.",
+                "请输入不包含文件夹路径的输出名称。",
+            ),
+            (TextKey::Destination, "Output folder", "输出文件夹"),
+            (TextKey::Add, "Add to queue", "加入队列"),
+            (TextKey::Probe, "Analyze", "解析"),
+            (TextKey::Analyzing, "Analyzing…", "解析中…"),
+            (TextKey::ChooseFile, "Choose file", "选择文件"),
+            (TextKey::ChangeFile, "Choose another file", "选择其他文件"),
+            (
+                TextKey::DropHere,
+                "Drop a media file here",
+                "将媒体文件拖到此处",
+            ),
+            (TextKey::Tools, "Tools", "工具"),
+        ] {
+            assert_eq!(en.get(key), en_text, "En {key:?}");
+            assert_eq!(zh.get(key), zh_text, "ZhCn {key:?}");
+        }
+
+        for &key in TextKey::all() {
+            for text in [en.get(key), zh.get(key)] {
+                for obsolete in [
+                    "Save as",
+                    "保存为",
+                    "Extract Audio",
+                    "提取音频",
+                    "Choose File",
+                    "输出文件名",
+                    "file name",
+                    "文件名",
+                ] {
+                    assert!(
+                        !text.contains(obsolete),
+                        "obsolete wording {obsolete:?} in {text:?} ({key:?})"
+                    );
+                }
+            }
+        }
     }
 }
