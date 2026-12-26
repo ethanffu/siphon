@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Siphon</title>
+  <defs>
+    <linearGradient id="rim">
+      <stop stop-color="#342072"/>
+      <stop offset=".12" stop-color="#6248be"/>
+      <stop offset=".5" stop-color="#44309a"/>
+      <stop offset=".88" stop-color="#6248be"/>
+      <stop offset="1" stop-color="#342072"/>
+    </linearGradient>
+    <linearGradient id="tray" x2="0" y2="1">
+      <stop stop-color="#b19aff"/>
+      <stop offset="1" stop-color="#7753ed"/>
+    </linearGradient>
+    <linearGradient id="water" x2=".25" y2="1">
+      <stop stop-color="#69fff1"/>
+      <stop offset=".55" stop-color="#1ec7eb"/>
+      <stop offset="1" stop-color="#3481f5"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="64" width="112" height="56" rx="18" fill="url(#rim)"/>
+  <rect x="8" y="60" width="112" height="54" rx="18" fill="url(#tray)"/>
+  <rect x="15" y="66" width="98" height="39" rx="12" fill="#c6afff"/>
+  <rect x="15" y="64" width="98" height="39" rx="12" fill="#281b62"/>
+  <path fill="#443294" d="M15 83q49-14 98 0v8q0 12-12 12H27q-12 0-12-12Z"/>
+  <path id="arrow" fill="#1247a1" d="M36 55V27q0-14 14-14h28q14 0 14 14v28h9c6 0 8 7 4 11L70 97q-6 5-12 0L23 66c-4-4-2-11 4-11Z"/>
+  <path fill="url(#water)" d="M36 50V22Q36 8 50 8h28q14 0 14 14v28h9c6 0 8 7 4 11L70 92q-6 5-12 0L23 61c-4-4-2-11 4-11Z"/>
+  <path fill="#fff" opacity=".45" d="M36 39V22Q36 8 50 8h28q14 0 14 14v17Q90 11 78 11H50Q38 11 36 39Z"/>
+  <path id="play" fill="#147dc9" d="M52 35q0-6 6-3l23 14q5 3 0 6L58 66q-6 3-6-3Z"/>
+  <path fill="white" d="M52 32q0-6 6-3l23 14q5 3 0 6L58 63q-6 3-6-3Z"/>
+</svg>

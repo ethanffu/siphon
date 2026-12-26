@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Run from the workspace root on Ubuntu 24.04.
+set -euo pipefail
+id=io.github.ethanffu.Siphon
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
+    [[ $GITHUB_REF_NAME == "v$version" ]] || { echo "Expected v$version"; exit 1; }
+fi
+grep -Fq "<release version=\"$version\"" data/"$id".metainfo.xml
+python3 -B packaging/test_setup.py
+desktop-file-validate data/"$id".desktop
+appstreamcli validate --no-net data/"$id".metainfo.xml
+rsvg-convert data/"$id".svg >/dev/null
+cargo build --release --locked
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+out=$PWD/dist
+mkdir -p "$out"
+root=$work/root
+share=$root/usr/share
+install -Dm755 target/release/siphon "$root/usr/bin/siphon"
+strip "$root/usr/bin/siphon"
+install -Dm644 data/"$id".desktop -t "$share/applications"
+install -Dm644 data/"$id".metainfo.xml -t "$share/metainfo"
+install -Dm644 data/"$id".svg -t "$share/icons/hicolor/scalable/apps"
+install -Dm644 LICENSE -t "$share/licenses/siphon"
+python3 packaging/notices.py > "$share/licenses/siphon/THIRD-PARTY"
+
+# Each native builder consumes the same staged tree.
+mkdir "$work/deb"
+cp -R "$root/usr" "$work/deb/"
+mkdir "$work/deb/DEBIAN"
+printf '%s\n' 'Package: siphon' "Version: $version-1" 'Architecture: amd64' \
+    'Section: video' 'Priority: optional' 'Maintainer: Siphon Contributors <ethanffu@users.noreply.github.com>' \
+    'Homepage: https://github.com/ethanffu/siphon' \
+    'Depends: libc6 (>= 2.39), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), yt-dlp, ffmpeg' \
+    'Description: Download videos and extract audio with GTK and libadwaita' > "$work/deb/DEBIAN/control"
+dpkg-deb --root-owner-group --build "$work/deb" "$out"
+dpkg-deb -I "$out"/*.deb
+rpmbuild -bb --define "_topdir $work/rpm" --define "_sourcedir $root" \
+    --define "app_version $version" packaging/siphon.spec
+cp "$work"/rpm/RPMS/x86_64/*.rpm "$out/"
+rpm -qpR "$out"/*.rpm
+
+sed "s/^pkgver=.*/pkgver=$version/" packaging/PKGBUILD > "$root/PKGBUILD"
+docker run --rm -v "$root:/pkg" -w /pkg archlinux:base-devel bash -ec '
+    useradd -m builder
+    cp -R /pkg /tmp/build
+    cd /tmp/build
+    chown builder .
+    runuser -u builder -- env PACKAGER="Siphon Contributors <ethanffu@users.noreply.github.com>" makepkg --nodeps
+    cp *.pkg.tar.zst /pkg/
+'
+cp "$root"/*.pkg.tar.zst "$out/"
+
+app=$work/AppDir
+mkdir "$app"
+cp -R "$root/usr" "$app/"
+install -m755 packaging/AppRun "$app/"
+install -Dm644 packaging/setup.py "$app/usr/lib/siphon/setup.py"
+cp data/"$id".{desktop,svg} "$app/"
+ln -s "$id.svg" "$app/.DirIcon"
+cp packaging/runtime.LICENSE "$app/usr/share/licenses/siphon/"
+curl -fLsS --retry 3 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o "$work/runtime"
+echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  $work/runtime" | sha256sum -c -
+mksquashfs "$app" "$work/fs" -noappend -all-root -comp zstd
+image=$out/Siphon-$version-x86_64.AppImage
+cat "$work/runtime" "$work/fs" > "$image"
+chmod +x "$image"
+"$image" --appimage-version
+(cd "$out" && sha256sum -- *.deb *.rpm *.pkg.tar.zst *.AppImage > SHA256SUMS)

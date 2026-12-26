@@ -1,0 +1,13 @@
+pkgname=siphon
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Download videos and extract audio with GTK and libadwaita'
+arch=(x86_64)
+url=https://github.com/ethanffu/siphon
+license=(MIT)
+depends=('gtk4>=4.14' 'libadwaita>=1.5' ffmpeg yt-dlp)
+options=(!debug !strip)
+
+package() {
+    cp -r "$startdir/usr" "$pkgdir/"
+}

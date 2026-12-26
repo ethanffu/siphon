@@ -1,3 +1,5 @@
+<img src="data/io.github.ethanffu.Siphon.svg" alt="" width="96" align="right">
+
 # Siphon
 
 A fast, Linux-native video downloader and video/audio extractor written in Rust with **GTK4** and **libadwaita**.
@@ -5,7 +7,7 @@ A fast, Linux-native video downloader and video/audio extractor written in Rust 
 Siphon wraps [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https://ffmpeg.org/) behind a clean, modern GNOME/Adwaita desktop interface with first-class support for YouTube, Bilibili, and hundreds of other sites, automatic stream muxing, lossless/compressed audio extraction, and built-in English & Simplified Chinese (`zh_CN`) localization.
 
 > [!NOTE]
-> **Milestone 3** adds a session queue and persistent preferences.
+> **Milestone 4** adds [Linux packages and installation instructions](packaging/README.md).
 
 ---
 
@@ -17,7 +19,7 @@ Siphon wraps [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) and [`ffmpeg`](https:/
   - Extract audio tracks directly to **MP3**, **FLAC**, **M4A**, or **Opus**.
   - First-class support for **YouTube** and **Bilibili** (separated DASH streams, browser cookies/authentication, and HTTP/SOCKS proxy support).
 - **Bilingual UI (`en_US` / `zh_CN`)**: Automatically follows the system locale (`LC_ALL`, `LC_MESSAGES`, `LANG`) without external `.mo` search path issues in portable AppImages.
-- **Multi-Distro Packaging**: Planned native packages for `.deb` (Debian/Ubuntu), `.rpm` (Fedora/openSUSE), `.pacman` (Arch Linux), and portable `AppImage`.
+- **Multi-Distro Packaging**: Ubuntu .deb, Fedora .rpm, Arch .pkg.tar.zst and AppImage for x86-64 Linux.
 
 ## Using Siphon
 
@@ -60,7 +62,7 @@ siphon/
 └── .github/workflows/ci.yml   # Continuous integration (fmt, clippy, test, build)
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete architecture, external dependency resolution strategy, i18n design, and release pipeline plan.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete architecture, external dependency resolution strategy, i18n design, and release pipeline.
 
 ## Building from Source
 
@@ -113,12 +115,9 @@ cargo build --workspace
 cargo run -p siphon-app
 ```
 
-## Planned Distribution Formats
+## Distribution
 
-- **Debian / Ubuntu**: `.deb` (system-managed `yt-dlp` and `ffmpeg` dependencies)
-- **Fedora / RHEL / openSUSE**: `.rpm` (system-managed `yt-dlp` and `ffmpeg` dependencies)
-- **Arch Linux**: `.pacman` / `PKGBUILD` (system-managed `yt-dlp` and `ffmpeg` dependencies)
-- **Universal Linux**: `AppImage` (bundled or user-managed tool binaries in `$XDG_DATA_HOME/siphon/bin`)
+See [Linux packages](packaging/README.md) for installation, checksums, supported systems, redistribution and release steps.
 
 ## License
 

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Under Xvfb, with a fresh home and no system media tools.
+set -euo pipefail
+export G_MESSAGES_DEBUG=siphon GDK_BACKEND=x11 GTK_A11Y=none GSK_RENDERER=cairo
+export XDG_DATA_HOME="$HOME/data"
+bin=$XDG_DATA_HOME/siphon/bin
+log=$HOME/siphon.log
+"$@" >"$log" 2>&1 &
+app=$!
+trap 'kill "$app" 2>/dev/null || true; cat "$log"' EXIT
+win=$(timeout 30 xdotool search --sync --onlyvisible --name '^Siphon$' | head -1)
+xdotool windowfocus --sync "$win"
+sleep 1
+xdotool key Return
+for _ in {1..240}; do
+    kill -0 "$app"
+    if [[ $(grep -c 'source: UserManaged' "$log") -ge 3 ]]; then break; fi
+    sleep 1
+done
+for tool in yt-dlp ffmpeg ffprobe; do
+    grep -F "$bin/$tool" "$log" | grep -F 'source: UserManaged'
+done
+"$bin/yt-dlp" --version
+"$bin/ffmpeg" -v error -f lavfi -i sine=duration=1 "$HOME/sample.flac"
+test "$("$bin/ffprobe" -v error -show_entries stream=codec_name -of csv=p=0 "$HOME/sample.flac")" = flac
+gdbus call --session --dest io.github.ethanffu.Siphon \
+    --object-path /io/github/ethanffu/Siphon/window/1 --method org.gtk.Actions.List

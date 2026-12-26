@@ -4,6 +4,7 @@ mod app;
 mod flow;
 mod preferences;
 mod session;
+mod setup;
 mod window;
 
 use gtk4::glib;

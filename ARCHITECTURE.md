@@ -9,7 +9,7 @@ This document defines the architecture, module boundaries, dependency strategy, 
 1. **Linux-native first**: Pure Rust with GTK4 and libadwaita (`gtk4-rs` / `libadwaita-rs`), adhering to GNOME Human Interface Guidelines (HIG), Wayland/X11 compatibility, and automatic system color-scheme integration.
 2. **Strict UI/Core separation**: All domain models, download orchestration, media processing abstractions, binary discovery, and translations live in `siphon-core` with zero GTK/GUI dependencies so business logic is fast to compile, headless-testable, and reusable.
 3. **Pragmatic external engines**: Delegate site extraction and media muxing/transcoding to battle-tested `yt-dlp` and `ffmpeg` behind narrow async Rust traits (`DownloadEngine`, `MediaProcessor`), keeping Siphon maintainable as upstream video platforms change.
-4. **Portable & distro-friendly**: Support both native Linux packages (`.deb`, `.rpm`, `.pacman`) using system packages and portable `AppImage` distributions with self-contained or user-managed tools.
+4. **Portable & distro-friendly**: Support both native Linux packages (`.deb`, `.rpm`, `.pkg.tar.zst`) using system packages and portable `AppImage` distributions with self-contained or user-managed tools.
 
 ---
 
@@ -106,7 +106,7 @@ Siphon relies on `yt-dlp`, `ffmpeg`, and `ffprobe` at runtime. Because packaging
    - Falls back to `$HOME/.local/share/siphon/bin/<tool>` when `XDG_DATA_HOME` is unset or empty.
    - Enables future in-app auto-managed / self-updating `yt-dlp` binaries (important because video sites frequently break older distro-packaged `yt-dlp` releases) without requiring root privileges.
 3. **`$PATH`** (`ToolSource::SystemPath`)
-   - Standard system lookup used by native `.deb`, `.rpm`, and `.pacman` installations where the system package manager declares dependencies on `yt-dlp` and `ffmpeg`.
+   - Standard system lookup used by native `.deb`, `.rpm`, and `.pkg.tar.zst` installations where the system package manager declares dependencies on `yt-dlp` and `ffmpeg`.
 
 Every candidate is verified to be an existing regular file with Unix executable bits (`mode & 0o111 != 0`). If a required tool is missing, Siphon surfaces a clear localized status report rather than crashing.
 
@@ -125,32 +125,8 @@ Siphon ships with built-in English (`en_US`) and Simplified Chinese (`zh_CN`) tr
 
 ---
 
-## 6. Packaging & GitHub Actions Release Pipeline Plan
+## 6. Packaging and release pipeline
 
-### Continuous Integration (`.github/workflows/ci.yml`)
+The [CI workflow](.github/workflows/ci.yml) runs format, Clippy, tests and build checks alongside packaging. A single Ubuntu release binary and shared desktop assets feed dpkg-deb, rpmbuild, makepkg and a Type 2 AppImage. The AppImage uses host GTK and libadwaita and offers first-run downloads of missing tools into the user data directory after consent, verifying pinned SHA-256 hashes before installation.
 
-Runs on every pull request and push to `main`:
-
-- Installs `libgtk-4-dev`, `libadwaita-1-dev`, and `pkg-config` on `ubuntu-latest`.
-- Enforces:
-  1. `cargo fmt --all -- --check`
-  2. `cargo clippy --workspace --all-targets -- -D warnings`
-  3. `cargo test --workspace`
-  4. `cargo build --workspace`
-
-### Planned Release Pipeline (Tagged Releases `vX.Y.Z`)
-
-A dedicated `.github/workflows/release.yml` workflow will build and attach artifacts for four Linux distribution formats on version tags:
-
-| Format | Build Mechanism | External Tool Handling |
-| --- | --- | --- |
-| **`.deb`** | `cargo-deb` on Ubuntu LTS | Declares `Depends: libgtk-4-1, libadwaita-1-0, ffmpeg, yt-dlp` (or `Recommends: yt-dlp` for user-managed updates) |
-| **`.rpm`** | `cargo-generate-rpm` / Fedora container | Declares `Requires: gtk4, libadwaita, ffmpeg-free` & `Recommends: yt-dlp` |
-| **`.pacman`** | Arch Linux container + `PKGBUILD` (`makepkg`) | Declares `depends=('gtk4' 'libadwaita' 'ffmpeg' 'yt-dlp')` |
-| **`AppImage`** | `linuxdeploy` + `linuxdeploy-plugin-gtk` | Bundles GTK4/libadwaita libs; optionally bundles or downloads `yt-dlp`/`ffmpeg` into `$APPDIR/usr/bin` or `$XDG_DATA_HOME/siphon/bin` |
-
-All packages install:
-- `/usr/bin/siphon`
-- `/usr/share/applications/io.github.ethanffu.Siphon.desktop`
-- `/usr/share/metainfo/io.github.ethanffu.Siphon.metainfo.xml`
-- Application icons under `/usr/share/icons/hicolor/scalable/apps/` (added in M3/M4)
+Fresh containers exercise each artifact. Only matching version tags can publish the tested files after every check passes. See [build and release instructions](packaging/README.md).

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+APPDIR="$(cd "$(dirname "$0")" && pwd)"
+export APPDIR
+export XDG_DATA_DIRS="$APPDIR/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+exec "$APPDIR/usr/bin/siphon" "$@"

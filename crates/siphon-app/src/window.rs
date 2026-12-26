@@ -19,8 +19,6 @@ pub fn build_main_window(
     let stack = adw::ViewStack::new();
     stack.set_vexpand(true);
 
-    let deps_report = deps::locate_all();
-
     let overlay = adw::ToastOverlay::new();
     let download_view = adw::PreferencesPage::new();
     let download_page = stack.add_titled_with_icon(
@@ -41,7 +39,7 @@ pub fn build_main_window(
 
     let session = crate::session::Session::new(&stack, &overlay, tr, defaults.clone());
     flow::populate(&download_view, tr, session.clone(), &defaults, false);
-    add_dependencies(&download_view, tr, &deps_report);
+    let mut group = add_dependencies(&download_view, tr, &deps::locate_all());
     flow::populate(&audio_view, tr, session.clone(), &defaults, true);
     let header_switcher = adw::ViewSwitcher::builder()
         .stack(&stack)
@@ -97,6 +95,10 @@ pub fn build_main_window(
     breakpoint.add_setter(&header_bar, "title-widget", Some(&header_title.to_value()));
     window.add_breakpoint(breakpoint);
 
+    crate::setup::offer(&window, tr, move || {
+        download_view.remove(&group);
+        group = add_dependencies(&download_view, tr, &deps::locate_all());
+    });
     session.guard_close(&window);
     let preferences = gio::SimpleAction::new("preferences", None);
     let weak = window.downgrade();
@@ -119,18 +121,24 @@ pub fn build_main_window(
     window
 }
 
-fn add_dependencies(page: &adw::PreferencesPage, tr: Translator, deps_report: &DependencyReport) {
+fn add_dependencies(
+    page: &adw::PreferencesPage,
+    tr: Translator,
+    deps_report: &DependencyReport,
+) -> adw::PreferencesGroup {
     let deps_group = adw::PreferencesGroup::builder()
         .title(tr.get(TextKey::DependenciesGroupTitle))
         .description(tr.get(TextKey::DependenciesGroupDescription))
         .build();
 
     for kind in [ToolKind::YtDlp, ToolKind::Ffmpeg, ToolKind::Ffprobe] {
+        gtk::glib::g_debug!("siphon", "Discovery {:?}", deps_report.get(kind));
         let row = build_dependency_row(kind, deps_report.get(kind), tr);
         deps_group.add(&row);
     }
 
     page.add(&deps_group);
+    deps_group
 }
 
 fn build_dependency_row(
