@@ -11,6 +11,8 @@ fn missing() -> Vec<&'static str> {
     let report = deps::locate_all();
     [ToolKind::YtDlp, ToolKind::Ffmpeg, ToolKind::Ffprobe]
         .into_iter()
+        // The AppImage first-run smoke test verifies the resolved paths after setup.
+        .inspect(|kind| glib::g_debug!("siphon", "Discovery {:?}", report.get(*kind)))
         .filter(|kind| report.get(*kind).is_none())
         .map(|kind| kind.binary_name())
         .collect()
