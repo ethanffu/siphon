@@ -8,6 +8,7 @@ mod preferences;
 mod preview;
 mod session;
 mod setup;
+mod tools;
 mod window;
 
 use gtk4::glib;

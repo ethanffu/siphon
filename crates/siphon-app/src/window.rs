@@ -1,4 +1,4 @@
-//! Main `AdwApplicationWindow` shell with localized Download, Audio Extract, and Queue views.
+//! Main `AdwApplicationWindow` shell with localized Download, Tools, and Queue views.
 
 use crate::flow;
 use adw::prelude::*;
@@ -29,23 +29,21 @@ pub fn build_main_window(
     );
     download_page.set_needs_attention(false);
 
-    let audio_view = adw::PreferencesPage::new();
-    let audio_page = stack.add_titled_with_icon(
-        &audio_view,
-        Some("audio"),
-        tr.get(TextKey::TabAudioExtract),
-        "audio-x-generic-symbolic",
+    let tools_view = adw::PreferencesPage::new();
+    let tools_page = stack.add_titled_with_icon(
+        &tools_view,
+        Some("tools"),
+        tr.get(TextKey::Tools),
+        "applications-engineering-symbolic",
     );
 
     let session = crate::session::Session::new(&stack, &overlay, tr, defaults.clone());
-    flow::populate(&download_view, session.clone(), &defaults, false);
+    flow::populate(&download_view, session.clone(), &defaults);
     session
         .lang
         .text(&download_page, "title", TextKey::TabDownload);
-    session
-        .lang
-        .text(&audio_page, "title", TextKey::TabAudioExtract);
-    flow::populate(&audio_view, session.clone(), &defaults, true);
+    session.lang.text(&tools_page, "title", TextKey::Tools);
+    crate::tools::populate(&tools_view, session.clone(), &defaults);
     let header_switcher = adw::ViewSwitcher::builder()
         .stack(&stack)
         .policy(adw::ViewSwitcherPolicy::Wide)

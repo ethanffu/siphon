@@ -1,6 +1,6 @@
 //! GTK-side queue driver. Only owned job data and cancellation cross threads.
 use crate::flow::{self, Job, Outcome};
-use crate::language::{Feedback, Language, Message};
+use crate::language::{Feedback, Language, Message, size};
 use gtk4::{self as gtk, gio, glib};
 use libadwaita::{self as adw, prelude::*};
 use siphon_core::{
@@ -21,8 +21,37 @@ struct Row {
     action_key: Rc<Cell<K>>,
     progress: gtk::ProgressBar,
     action: gtk::Button,
+    open: gtk::Button,
+    icon: gtk::Image,
+    details: gtk::Expander,
+    reason: Feedback,
+    stats: gtk::Box,
+    amount: gtk::Label,
+    speed: gtk::Label,
+    eta: Feedback,
+    estimate: Rc<Cell<bool>>,
 }
 impl Row {
+    fn phase(&self, tr: Translator, key: K) {
+        let (icon, style) = match key {
+            K::Pending => ("alarm-symbolic", "dim-label"),
+            K::Saving | K::Working => ("folder-download-symbolic", "accent"),
+            K::Processing => ("applications-engineering-symbolic", "accent"),
+            K::Saved => ("object-select-symbolic", "success"),
+            K::Failed => ("dialog-error-symbolic", "error"),
+            _ => ("process-stop-symbolic", "warning"),
+        };
+        self.icon.set_icon_name(Some(icon));
+        self.icon.set_css_classes(&[style]);
+        self.status.label.set_css_classes(&[style, "heading"]);
+        self.status.set(tr, Message::Key(key));
+        self.progress
+            .set_visible(matches!(key, K::Working | K::Saving | K::Processing));
+        self.stats.set_visible(key == K::Saving);
+        self.details.set_visible(key == K::Failed);
+        self.open.set_visible(key == K::Saved);
+    }
+
     fn set_action(&self, tr: Translator, key: K) {
         self.action_key.set(key);
         self.action.set_label(tr.get(key));
@@ -167,16 +196,20 @@ impl Session {
     }
     pub fn submit(self: &Rc<Self>, job: Job) {
         let tr = self.lang.current();
-        let (title, audio_format, mode) = match &job {
-            Job::Download(r, title) => (
+        let (title, mode, metadata) = match &job {
+            Job::Download(r, title, metadata) => (
                 title.clone(),
-                (r.mode == DownloadMode::AudioExtract).then_some(r.audio_format),
-                K::Video,
+                if r.mode == DownloadMode::AudioExtract {
+                    K::AudioOnly
+                } else {
+                    K::Video
+                },
+                metadata.clone(),
             ),
             Job::Local {
                 input,
                 audio,
-                format,
+                output,
                 ..
             } => (
                 Some(
@@ -186,11 +219,20 @@ impl Session {
                         .to_string_lossy()
                         .into_owned(),
                 ),
-                audio.is_none().then_some(*format),
-                K::Mux,
+                if audio.is_some() {
+                    K::Mux
+                } else {
+                    K::AudioExtractTitle
+                },
+                output
+                    .extension()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_uppercase(),
             ),
-            Job::Probe(..) => unreachable!(),
+            Job::Inspect(..) | Job::Probe(..) => unreachable!(),
         };
+        let download = matches!(&job, Job::Download(..));
         let id = self.queue.borrow_mut().push(job);
         let container = gtk::Box::new(gtk::Orientation::Vertical, 8);
         container.add_css_class("card");
@@ -205,36 +247,96 @@ impl Session {
             .css_classes(["heading"])
             .build();
         self.lang.bind(&name, move |name, tr| {
-            let title = format!(
-                "{} · {}",
-                title.as_deref().unwrap_or(tr.get(K::TabDownload)),
-                audio_format.map_or(tr.get(mode), |f| f.label())
-            );
-            name.set_text(&format!("#{id} · {title}"));
-            name.set_tooltip_text(Some(&title));
+            let title = title.as_deref().unwrap_or(tr.get(K::TabDownload));
+            name.set_text(title);
+            name.set_tooltip_text(Some(title));
         });
         header.append(&name);
+        container.append(&header);
+        let meta = gtk::Label::builder()
+            .xalign(0.)
+            .margin_start(12)
+            .margin_end(12)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .build();
+        self.lang.bind(&meta, move |label, tr| {
+            label.set_text(&if metadata.is_empty() {
+                tr.get(mode).to_owned()
+            } else {
+                format!("{} · {metadata}", tr.get(mode))
+            })
+        });
+        if download {
+            self.lang.text(&meta, "tooltip-text", K::Estimate);
+        }
+        container.append(&meta);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        controls.set_margin_start(12);
+        controls.set_margin_end(12);
+        controls.set_margin_bottom(8);
+        let icon = gtk::Image::new();
+        controls.append(&icon);
+        let status = gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .xalign(0.)
+            .hexpand(true)
+            .build();
+        controls.append(&status);
+        let open = gtk::Button::new();
+        self.lang.text(&open, "label", K::Open);
+        controls.append(&open);
         let action = gtk::Button::new();
         let action_key = Rc::new(Cell::new(K::Cancel));
         let key = action_key.clone();
         self.lang.bind(&action, move |action, tr| {
             action.set_label(tr.get(key.get()))
         });
-        header.append(&action);
-        container.append(&header);
-        let status = gtk::Label::builder()
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .selectable(true)
+        controls.append(&action);
+        container.append(&controls);
+        let details = gtk::Expander::builder()
             .margin_start(12)
             .margin_end(12)
-            .xalign(0.)
+            .margin_bottom(12)
             .build();
+        self.lang.text(&details, "label", K::Details);
+        let reason = gtk::Label::builder()
+            .xalign(0.)
+            .selectable(true)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .build();
+        details.set_child(Some(&reason));
+        container.append(&details);
+        let stats = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        stats.set_margin_start(12);
+        stats.set_margin_end(12);
+        let metric = |align| {
+            let label = gtk::Label::builder()
+                .xalign(align)
+                .hexpand(true)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .css_classes(["numeric"])
+                .build();
+            stats.append(&label);
+            label
+        };
+        let amount = metric(0.);
+        let speed = metric(0.5);
+        let eta = Feedback::new(&self.lang, metric(1.), Message::Eta(None));
+        let estimate = Rc::new(Cell::new(false));
+        let flag = estimate.clone();
+        self.lang.bind(&amount, move |label, tr| {
+            label.set_tooltip_text(flag.get().then(|| tr.get(K::Estimate)))
+        });
+        container.append(&stats);
+        open.update_relation(&[gtk::accessible::Relation::DescribedBy(&[name.upcast_ref()])]);
         action.update_relation(&[gtk::accessible::Relation::DescribedBy(&[
             name.upcast_ref(),
             status.upcast_ref(),
         ])]);
-        container.append(&status);
         let progress = gtk::ProgressBar::new();
         progress.update_relation(&[gtk::accessible::Relation::LabelledBy(&[name.upcast_ref()])]);
         container.append(&progress);
@@ -246,18 +348,33 @@ impl Session {
                 s.toggle(id)
             }
         });
-        self.list.append(&container);
-        self.rows.borrow_mut().insert(
-            id,
-            Row {
-                container,
-                action_key,
-                status: Feedback::new(&self.lang, status, Message::Key(K::Pending)),
-                progress,
-                action,
-            },
-        );
-        self.toast(&format!("{} · #{id}", tr.get(K::Added)));
+        self.list.prepend(&container);
+        let row = Row {
+            container,
+            action_key,
+            status: Feedback::new(&self.lang, status, Message::Key(K::Pending)),
+            progress,
+            action,
+            open,
+            icon,
+            details,
+            reason: Feedback::new(&self.lang, reason, Message::Literal(String::new())),
+            stats,
+            amount,
+            speed,
+            eta,
+            estimate,
+        };
+        row.phase(tr, K::Pending);
+        self.rows.borrow_mut().insert(id, row);
+        if let Some(overlay) = self.overlay.upgrade() {
+            overlay.add_toast(
+                adw::Toast::builder()
+                    .title(tr.get(K::Added))
+                    .timeout(1)
+                    .build(),
+            );
+        }
         self.drive()
     }
     fn toggle(self: &Rc<Self>, id: Id) {
@@ -265,23 +382,21 @@ impl Session {
         let tr = self.lang.current();
         let mut queue = self.queue.borrow_mut();
         if queue.retry(id) {
-            row.status.set(tr, Message::Key(K::Pending));
+            row.phase(tr, K::Pending);
             row.set_action(tr, K::Cancel);
             row.progress.set_fraction(0.);
-            if let Some(last) = self.list.last_child()
-                && last != row.container
-            {
-                self.list.reorder_child_after(&row.container, Some(&last));
-            }
+            row.details.set_expanded(false);
+            self.list
+                .reorder_child_after(&row.container, gtk::Widget::NONE);
         } else {
             queue.cancel(id);
             match queue.state(id) {
                 Some(State::Stopping) => {
-                    row.status.set(tr, Message::Key(K::Stopping));
+                    row.phase(tr, K::Stopping);
                     row.action.set_sensitive(false)
                 }
                 Some(State::Cancelled) => {
-                    row.status.set(tr, Message::Key(K::Stopped));
+                    row.phase(tr, K::Stopped);
                     row.set_action(tr, K::Retry)
                 }
                 _ => {}
@@ -296,7 +411,7 @@ impl Session {
             let Some((id, job, token)) = next else { break };
             let row = self.rows.borrow()[&id].clone();
             let tr = self.lang.current();
-            row.status.set(tr, Message::Key(K::Working));
+            row.phase(tr, K::Working);
             let session = self.clone();
             glib::spawn_future_local(async move {
                 let result = flow::run(job, token, |p| {
@@ -309,6 +424,22 @@ impl Session {
                     } else {
                         K::Processing
                     };
+                    row.phase(tr, phase);
+                    if phase == K::Saving {
+                        row.amount.set_text(&format!(
+                            "{} / {}",
+                            size(Some(p.downloaded_bytes)),
+                            size(p.total_bytes)
+                        ));
+                        row.estimate.set(p.estimated);
+                        row.amount
+                            .set_tooltip_text(p.estimated.then(|| tr.get(K::Estimate)));
+                        row.speed.set_text(
+                            &p.speed_bytes_per_sec
+                                .map_or_else(|| "—".into(), |v| format!("{}/s", size(Some(v)))),
+                        );
+                        row.eta.set(tr, Message::Eta(p.eta_secs));
+                    }
                     if let Some(f) = p.normalized_fraction() {
                         row.progress.set_fraction(f);
                     } else {
@@ -323,7 +454,24 @@ impl Session {
                 match result {
                     Ok(Outcome::Saved(path)) => {
                         row.progress.set_fraction(1.);
-                        row.status.set(tr, Message::Saved(path.clone()));
+                        row.phase(tr, K::Saved);
+                        let file = gio::File::for_path(&path);
+                        let weak = Rc::downgrade(&session);
+                        row.open.connect_clicked(move |button| {
+                            let parent = button.root().and_downcast::<gtk::Window>();
+                            let weak = weak.clone();
+                            gtk::FileLauncher::new(Some(&file)).launch(
+                                parent.as_ref(),
+                                gio::Cancellable::NONE,
+                                move |r| {
+                                    if r.is_err()
+                                        && let Some(s) = weak.upgrade()
+                                    {
+                                        s.toast(s.lang.current().get(K::OpenError))
+                                    }
+                                },
+                            );
+                        });
                         row.set_action(tr, K::Reveal);
                         let weak = Rc::downgrade(&session);
                         row.action.connect_clicked(move |button| {
@@ -344,12 +492,13 @@ impl Session {
                         });
                     }
                     Err(e) => {
-                        let text = if session.queue.borrow().state(id) == Some(State::Cancelled) {
-                            Message::Key(K::Stopped)
+                        if session.queue.borrow().state(id) == Some(State::Cancelled) {
+                            row.phase(tr, K::Stopped)
                         } else {
-                            Message::Failed(e)
-                        };
-                        row.status.set(tr, text);
+                            row.phase(tr, K::Failed);
+                            row.reason.set(tr, Message::Details(e));
+                            row.details.set_expanded(true);
+                        }
                         row.set_action(tr, K::Retry);
                     }
                     _ => unreachable!(),

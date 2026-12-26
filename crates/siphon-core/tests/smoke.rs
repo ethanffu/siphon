@@ -177,3 +177,157 @@ server.serve_forever()
         .unwrap();
     assert_eq!(tracks(&muxed), "video\naudio\n");
 }
+
+#[tokio::test]
+#[ignore = "requires FFmpeg and ffprobe"]
+async fn local_tracks_and_failures() {
+    use TextKey as K;
+    use engine::{Cancellation, LocalOperation};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("测试 & 100% [!] '");
+    fs::create_dir(&root).unwrap();
+    let video = root.join("-中文 片段 [1] &.mkv");
+    let audio = root.join("音轨 #2.m4a");
+    let movie = root.join("双语.mkv");
+    let run = |args: &[&str], output: &Path| {
+        assert!(
+            Command::new("ffmpeg")
+                .current_dir(&root)
+                .args(["-v", "error"])
+                .args(args)
+                .arg(output)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    run(
+        &["-f", "lavfi", "-i", "color=size=96x96:d=1", "-c:v", "mpeg4"],
+        &video,
+    );
+    run(&["-f", "lavfi", "-i", "sine=d=5", "-c:a", "aac"], &audio);
+    run(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=d=3",
+            "-map",
+            "0:a",
+            "-map",
+            "1:a",
+            "-metadata:s:a:1",
+            "language=zho",
+            "-c:a",
+            "flac",
+        ],
+        &movie,
+    );
+    let ff = FfmpegProcessor::new("ffmpeg".into(), Some("ffprobe".into()));
+    let old = fs::read(&video).unwrap();
+    let target = root.join("合并 文件.mkv");
+    for bad in [Path::new(""), &root.join("missing.wav"), &root] {
+        assert!(matches!(
+            ff.mux_streams(&video, bad, &target).await,
+            Err(SiphonError::InvalidInput(K::NeedAudio))
+        ));
+    }
+    assert!(matches!(
+        ff.mux_streams(&audio, &movie, &target).await,
+        Err(SiphonError::InvalidInput(K::NoVideo))
+    ));
+    assert!(matches!(
+        ff.mux_streams(&video, &video, &target).await,
+        Err(SiphonError::InvalidInput(K::Same))
+    ));
+    assert!(matches!(
+        ff.extract_audio(&video, &root.join("missing.mp3"), AudioFormat::Mp3)
+            .await,
+        Err(SiphonError::InvalidInput(K::NoAudio))
+    ));
+    assert!(matches!(
+        ff.mux_streams(&video, &movie, &target.with_extension("mp4"))
+            .await,
+        Err(SiphonError::InvalidInput(K::BadMp4))
+    ));
+    assert!(matches!(
+        ff.mux_streams(&video, &audio, &video).await,
+        Err(SiphonError::AlreadyExists)
+    ));
+    assert_eq!(fs::read(&video).unwrap(), old);
+    assert!(!target.exists());
+    let multi = ff.inspect(&movie).await.unwrap();
+    assert_eq!(multi.audio[1].language, "zho");
+    let extracted = root.join("选中.flac");
+    ff.process(
+        &movie,
+        LocalOperation::ExtractTrack(AudioFormat::Flac, 1),
+        &extracted,
+        Box::new(|_| {}),
+    )
+    .await
+    .unwrap();
+    assert!((ff.inspect(&extracted).await.unwrap().duration.unwrap() - 3.).abs() < 0.05);
+    assert!(
+        ff.inspect(&video)
+            .await
+            .unwrap()
+            .mismatch(&ff.inspect(&audio).await.unwrap())
+    );
+    for dest in [target.clone(), target.with_extension("mp4")] {
+        ff.mux_streams(&video, &audio, &dest).await.unwrap();
+        let info = ff.inspect(&dest).await.unwrap();
+        assert_eq!(info.video.as_deref(), Some("mpeg4"));
+        assert_eq!(info.audio[0].codec, "aac");
+        assert!(matches!(
+            ff.mux_streams(&video, &audio, &dest).await,
+            Err(SiphonError::AlreadyExists)
+        ));
+    }
+    let corrupt = root.join("private-marker.mkv");
+    fs::write(&corrupt, b"broken").unwrap();
+    let e = ff.inspect(&corrupt).await.unwrap_err();
+    assert!(matches!(
+        e,
+        SiphonError::ProcessFailed {
+            tool: "ffprobe",
+            hint: K::BadMedia,
+            ..
+        }
+    ));
+    assert!(!format!("{e:?}").contains("private-marker"));
+    let blocked = root.join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
+    if rustix::process::geteuid().as_raw() != 0 {
+        assert!(
+            matches!(ff.extract_audio(&audio,&blocked.join("out.mp3"),AudioFormat::Mp3).await,Err(SiphonError::Io{source,..}) if source.kind()==std::io::ErrorKind::PermissionDenied)
+        );
+    }
+    let token = Cancellation::default();
+    let dest = root.join("cancel.mp3");
+    let processor = ff.with_cancellation(token.clone());
+    assert!(matches!(
+        processor
+            .process(
+                &audio,
+                LocalOperation::Extract(AudioFormat::Mp3),
+                &dest,
+                Box::new(move |_| token.cancel())
+            )
+            .await,
+        Err(SiphonError::Cancelled)
+    ));
+    assert!(!dest.exists());
+    assert!(!fs::read_dir(root).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".siphon-")
+    }));
+}

@@ -25,6 +25,7 @@ fn find<T: IsA<gtk::Widget>>(root: &gtk::Widget, predicate: &impl Fn(&T) -> bool
 fn button(root: &gtk::Widget, text: &str) -> gtk::Button {
     find(root, &|b: &gtk::Button| b.label().as_deref() == Some(text)).unwrap()
 }
+#[track_caller]
 fn wait_until(done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
@@ -66,11 +67,17 @@ fn bilingual_queue() {
         let stack = find::<adw::ViewStack>(root, &|_| true).unwrap();
         wait_until(|| find::<adw::ViewSwitcherBar>(root, &|b| b.reveals()).is_some());
         assert_eq!(stack.visible_child_name().as_deref(), Some("download"));
-        stack.set_visible_child_name("audio");
+        stack.set_visible_child_name("tools");
         let local = stack.visible_child().unwrap();
         let input = find(&local, &|e: &adw::EntryRow| e.title() == tr.get(K::Input)).unwrap();
         input.set_text(source.to_str().unwrap());
         let add = button(&local, tr.get(K::Add));
+        click_label(&local, tr.get(K::Probe));
+        wait_until(|| add.is_sensitive());
+        assert!(
+            find::<adw::ComboRow>(&local, &|r| r.title() == tr.get(K::Track) && r.is_visible())
+                .is_some()
+        );
         add.emit_clicked();
         add.emit_clicked();
         input.set_text("");
@@ -82,10 +89,62 @@ fn bilingual_queue() {
         let output = dir.path().join("sample.mp3");
         assert!(output.metadata().unwrap().len() > 0);
         assert!(button(&queue, tr.get(K::Reveal)).is_visible());
+        assert!(
+            find::<gtk::Button>(&queue, &|b| b.is_visible()
+                && b.label().as_deref() == Some(tr.get(K::Open)))
+            .is_some()
+        );
+        assert!(find::<gtk::ProgressBar>(&queue, &|bar| bar.is_visible()).is_none());
+        assert!(find::<gtk::Expander>(&queue, &|e| e.is_visible() && e.is_expanded()).is_some());
         std::fs::remove_file(&output).unwrap();
         button(&queue, tr.get(K::Retry)).emit_clicked();
         wait_until(|| page.badge_number() == 0);
         assert!(output.exists());
+        stack.set_visible_child_name("tools");
+        let merge = find::<adw::PreferencesGroup>(&local, &|group| group.title() == tr.get(K::Mux))
+            .unwrap();
+        let form = merge.upcast_ref();
+        let video = dir.path().join("中文 片段 [1] &.mkv");
+        assert!(
+            Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=size=64x64:d=5",
+                    "-c:v",
+                    "mpeg4"
+                ])
+                .arg(&video)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let set = |k, path: &std::path::Path| {
+            find::<adw::EntryRow>(form, &|r| r.title() == tr.get(k))
+                .unwrap()
+                .set_text(path.to_str().unwrap())
+        };
+        set(K::VideoInput, &video);
+        let merge_add = button(form, tr.get(K::Add));
+        click_label(form, tr.get(K::Probe));
+        wait_until(|| find::<gtk::Label>(form, &|l| l.text() == tr.get(K::NeedAudio)).is_some());
+        assert!(!merge_add.is_sensitive());
+        set(K::AudioInput, &source);
+        click_label(form, tr.get(K::Retry));
+        wait_until(|| merge_add.is_sensitive());
+        assert!(
+            find::<gtk::Label>(form, &|l| l.is_visible() && l.text() == tr.get(K::Mismatch))
+                .is_some()
+        );
+        merge_add.emit_clicked();
+        stack.set_visible_child_name("queue");
+        wait_until(|| page.badge_number() == 0);
+        assert!(dir.path().join("中文 片段 [1] &-mux.mkv").exists());
+        let first = find::<gtk::Label>(&queue, &|l| l.has_css_class("heading")).unwrap();
+        assert_eq!(first.text(), "中文 片段 [1] &.mkv");
         button(&queue, tr.get(K::Clear)).emit_clicked();
         assert!(find(&queue, &|p: &adw::StatusPage| p.is_visible()).is_some());
         window.lookup_action("preferences").unwrap().activate(None);
@@ -95,6 +154,12 @@ fn bilingual_queue() {
         dialog.close();
         wait_until(|| window.visible_dialog().is_none());
         input.set_text(source.to_str().unwrap());
+        click_label(&local, tr.get(K::Probe));
+        wait_until(|| add.is_sensitive());
+        assert!(
+            find::<adw::ComboRow>(&local, &|r| r.title() == tr.get(K::Track) && r.is_visible())
+                .is_some()
+        );
         add.emit_clicked();
         add.emit_clicked();
         window.close();
@@ -251,20 +316,28 @@ esac
     assert!(!browser.is_sensitive());
     assert_eq!(browser.selected(), 0);
     window.set_default_size(360, 540);
-    wait_until(|| window.width() == 360);
+    wait_until(|| window.width() > 0 && window.width() <= 360);
     let settings = window.settings();
     settings.set_gtk_enable_animations(false);
+    wait_until(|| menu_button.is_mapped());
     menu_button.popup();
     let pop = menu_button.popover().unwrap();
     wait_until(|| pop.is_mapped());
+    let levels =
+        find::<gtk::Stack>(pop.upcast_ref(), &|s| s.child_by_name("root").is_some()).unwrap();
+    let root_menu = levels.visible_child().unwrap();
+    assert!(find::<gtk::Label>(&root_menu, &|l| l.text() == "MP3").is_none());
+    click_label(&root_menu, zh.get(K::AudioOnly));
+    assert_eq!(levels.visible_child_name().as_deref(), Some("audio"));
     for name in ["MP3", "M4A (AAC)", "FLAC", "Opus"] {
         assert!(find(pop.upcast_ref(), &|l: &gtk::Label| l.text() == name).is_some());
     }
-    assert!(
-        find(pop.upcast_ref(), &|l: &gtk::Label| l.text()
-            == zh.get(K::Best))
-        .is_none()
-    );
+    let back = find::<gtk::Button>(&levels.visible_child().unwrap(), &|b| {
+        b.tooltip_text().as_deref() == Some(zh.get(K::Back))
+    })
+    .unwrap();
+    back.emit_clicked();
+    assert_eq!(levels.visible_child_name().as_deref(), Some("root"));
     menu_button.popdown();
     probe.emit_clicked();
     probe.emit_clicked();
@@ -278,11 +351,13 @@ esac
     );
     wait_until(|| probe.is_sensitive());
     assert_eq!(quality.subtitle().as_deref(), Some(zh.get(K::Best)));
+    wait_until(|| menu_button.is_mapped());
     menu_button.popup();
     let pop = menu_button.popover().unwrap();
     wait_until(|| pop.is_mapped());
     wait_until(|| pop.width() > 0);
     assert!(pop.width() <= window.width());
+    click_label(pop.upcast_ref(), zh.get(K::Video));
     let option = find(pop.upcast_ref(), &|l: &gtk::Label| l.text() == "720p").unwrap();
     option
         .ancestor(gtk::Button::static_type())
@@ -318,4 +393,12 @@ esac
     wait_until(|| probe.is_sensitive());
     assert!(find(&download, &|l: &gtk::Label| l.text() == zh.get(K::Retry)).is_some());
     window.close();
+}
+fn click_label(root: &gtk::Widget, text: &str) {
+    find::<gtk::Label>(root, &|l| l.text() == text)
+        .unwrap()
+        .ancestor(gtk::Button::static_type())
+        .and_downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked()
 }
