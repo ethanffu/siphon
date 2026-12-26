@@ -38,6 +38,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.0.0" date="2026-12-26" type="stable">
+      <description>
+        <p>Siphon 1.0: best-quality Video and original-stream Audio downloads, local audio extraction in Tools with drag-and-drop and automatic analysis, unified bilingual interface across Download, Tools, Queue and Preferences, and Linux packages for Debian, Fedora, Arch and AppImage.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-26" type="stable">
       <description>
         <p>Simpler Save as with best-quality Video or original Audio, manual merge removed, and redesigned Tools with drag-and-drop and automatic analysis.</p>
